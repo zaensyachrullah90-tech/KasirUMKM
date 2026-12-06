@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Cloud, CloudOff, RefreshCw, Lock } from 'lucide-react';
-import { loadCache, saveCache, pushToGas, pullFromGas, DEFAULT_SETTINGS } from './utils/storage';
+import {
+  loadCache,
+  saveCache,
+  pushToGas,
+  pullFromGas,
+  DEFAULT_SETTINGS,
+  ADMIN_CODE
+} from './utils/storage';
 import { MENU_ITEMS } from './config/menuConfig';
 
 export default function App() {
@@ -46,10 +53,13 @@ export default function App() {
     }
   }, []);
 
-  const backgroundSync = useCallback(async (force = false) => {
+  const backgroundSync = useCallback(async (force = false, overrideAdmin = null) => {
     const current = latestStateRef.current;
     if (!current.settings.gasUrl || isSyncingRef.current) return;
     if (!force && Date.now() < mutationLockUntilRef.current) return;
+
+    const effectiveAdmin = overrideAdmin !== null ? overrideAdmin : current.isAdmin;
+    const adminKey = effectiveAdmin ? ADMIN_CODE : '';
 
     isSyncingRef.current = true;
     setSyncing(true);
@@ -58,7 +68,7 @@ export default function App() {
       const currentQueue = JSON.parse(localStorage.getItem('umkm_pos_sync_queue') || '[]');
       const remainingQueue = [];
       for (const item of currentQueue) {
-        const ok = await pushToGas(current.settings.gasUrl, item);
+        const ok = await pushToGas(current.settings.gasUrl, item, adminKey);
         if (!ok) remainingQueue.push(item);
       }
       if (remainingQueue.length !== currentQueue.length) {
@@ -68,7 +78,7 @@ export default function App() {
 
       if (!force && Date.now() < mutationLockUntilRef.current) return;
 
-      const remote = await pullFromGas(current.settings.gasUrl, current.settings.spreadsheetId);
+      const remote = await pullFromGas(current.settings.gasUrl, current.settings.spreadsheetId, adminKey);
       if (remote && remote.status === 'success' && remote.data) {
         if (!force && Date.now() < mutationLockUntilRef.current) return;
 
@@ -89,8 +99,7 @@ export default function App() {
           }
         }
 
-        // Jangan menimpa settings lokal ketika Mode Admin sedang terbuka
-        if (!latestStateRef.current.isAdmin && remainingQueue.length === 0) {
+        if (!effectiveAdmin && remainingQueue.length === 0) {
           const mergedSettings = {
             ...latestStateRef.current.settings,
             ...(remote.data.settings || {}),
@@ -110,6 +119,19 @@ export default function App() {
       setSyncing(false);
     }
   }, []);
+
+  const handleSetIsAdmin = useCallback((nextAdminState) => {
+    setIsAdmin(nextAdminState);
+    if (nextAdminState) {
+      backgroundSync(true, true);
+    } else {
+      setProducts(prev => {
+        const sanitized = prev.map(({ costPrice, ...rest }) => rest);
+        saveCache('PRODUCTS', sanitized);
+        return sanitized;
+      });
+    }
+  }, [backgroundSync]);
 
   useEffect(() => {
     backgroundSync(true);
@@ -133,7 +155,8 @@ export default function App() {
 
   const enqueueOrPush = useCallback(async (payload, targetSettings = settings) => {
     if (!targetSettings.gasUrl) return false;
-    const ok = await pushToGas(targetSettings.gasUrl, payload);
+    const adminKey = latestStateRef.current.isAdmin ? ADMIN_CODE : '';
+    const ok = await pushToGas(targetSettings.gasUrl, payload, adminKey);
     if (!ok) {
       setSyncQueue(prev => {
         const next = [...prev, payload];
@@ -173,6 +196,15 @@ export default function App() {
       setTransactions(nextTxs);
       saveCache('TRANSACTIONS', nextTxs);
 
+      if (!latestStateRef.current.isAdmin) {
+        broadcastLocalUpdate();
+        return await enqueueOrPush({
+          ssId: settings.spreadsheetId,
+          action: 'syncTransactions',
+          data: nextTxs
+        });
+      }
+
       let nextProds = products;
       if (oldTx && Array.isArray(oldTx.items) && Array.isArray(updatedTx.items)) {
         const oldQtyMap = {};
@@ -205,6 +237,7 @@ export default function App() {
     },
 
     deleteTransaction: async (txId, restoreStock = true) => {
+      if (!latestStateRef.current.isAdmin) return false;
       lockMutation();
       const target = transactions.find(t => t.id === txId);
       const nextTxs = transactions.filter(t => t.id !== txId);
@@ -233,6 +266,7 @@ export default function App() {
     },
 
     saveProducts: async (updatedProducts) => {
+      if (!latestStateRef.current.isAdmin) return false;
       lockMutation();
       setProducts(updatedProducts);
       saveCache('PRODUCTS', updatedProducts);
@@ -245,6 +279,7 @@ export default function App() {
     },
 
     saveSettings: async (updatedSettings) => {
+      if (!latestStateRef.current.isAdmin) return false;
       lockMutation(10000);
       setSettings(updatedSettings);
       saveCache('SETTINGS', updatedSettings);
@@ -260,16 +295,21 @@ export default function App() {
     },
 
     connectSpreadsheet: async (newSettings) => {
+      if (!latestStateRef.current.isAdmin) return false;
       lockMutation(10000);
       setSyncing(true);
       setSettings(newSettings);
       saveCache('SETTINGS', newSettings);
 
-      const res = await pushToGas(newSettings.gasUrl, {
-        ssId: newSettings.spreadsheetId,
-        action: 'initSpreadsheet',
-        data: { spreadsheetUrl: newSettings.spreadsheetUrl }
-      });
+      const res = await pushToGas(
+        newSettings.gasUrl,
+        {
+          ssId: newSettings.spreadsheetId,
+          action: 'initSpreadsheet',
+          data: { spreadsheetUrl: newSettings.spreadsheetUrl }
+        },
+        ADMIN_CODE
+      );
 
       if (res && res.data) {
         const newProds = res.data.products || [];
@@ -299,6 +339,7 @@ export default function App() {
     },
 
     pushFullDatabase: async () => {
+      if (!latestStateRef.current.isAdmin) return;
       lockMutation(10000);
       setSyncing(true);
       await enqueueOrPush({
@@ -310,6 +351,7 @@ export default function App() {
     },
 
     restoreBackup: async (backupData) => {
+      if (!latestStateRef.current.isAdmin) return;
       lockMutation(10000);
       setSyncing(true);
       const nextProds = backupData.products || [];
@@ -342,6 +384,7 @@ export default function App() {
     },
 
     clearTransactions: async (restoreAllStock = true) => {
+      if (!latestStateRef.current.isAdmin) return;
       lockMutation(10000);
       let nextProds = products;
       if (restoreAllStock && transactions.length > 0) {
@@ -422,7 +465,13 @@ export default function App() {
               <CloudOff className="w-3.5 h-3.5 text-slate-400" />
             )}
             <span className="hidden sm:inline">
-              {syncing ? 'Sync...' : syncQueue.length > 0 ? `Antrean (${syncQueue.length})` : settings.spreadsheetId ? 'Live Pusat' : 'Menunggu Pusat'}
+              {syncing
+                ? 'Sync...'
+                : syncQueue.length > 0
+                ? `Antrean (${syncQueue.length})`
+                : settings.spreadsheetId
+                ? 'Live Pusat'
+                : 'Menunggu Pusat'}
             </span>
           </button>
         </div>
@@ -436,7 +485,7 @@ export default function App() {
           actions={actions}
           syncing={syncing}
           isAdmin={isAdmin}
-          setIsAdmin={setIsAdmin}
+          setIsAdmin={handleSetIsAdmin}
         />
       </main>
 
@@ -461,7 +510,11 @@ export default function App() {
               <div className="relative">
                 <Icon className={`w-4 h-4 ${active ? 'stroke-[2.5]' : ''}`} />
                 {isSettingsLocked && (
-                  <Lock className={`w-2.5 h-2.5 absolute -top-1 -right-2 ${active ? 'text-amber-200' : 'text-amber-500'}`} />
+                  <Lock
+                    className={`w-2.5 h-2.5 absolute -top-1 -right-2 ${
+                      active ? 'text-amber-200' : 'text-amber-500'
+                    }`}
+                  />
                 )}
               </div>
               <span className="truncate max-w-full px-0.5">{item.mobileLabel || item.label}</span>

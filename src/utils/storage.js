@@ -6,6 +6,7 @@ const KEYS = {
 };
 
 export const ADMIN_CODE = 'AdmDabar1';
+export const APP_TOKEN = 'DABAR2026_POS_SEC_991';
 
 export const DEFAULT_SETTINGS = {
   storeName: 'TOKO UMKM MAJU JAYA',
@@ -23,7 +24,7 @@ export const DEFAULT_SETTINGS = {
   couponEnabled: false,
   couponName: 'Kupon Undian',
   couponMinSpend: 20000,
-  couponMode: 'multiple' // 'multiple' (berlaku kelipatan) | 'single' (1 kupon per nota)
+  couponMode: 'multiple'
 };
 
 export function isTrue(val) {
@@ -120,13 +121,18 @@ export const saveCache = (key, data) => {
   localStorage.setItem(KEYS[key], JSON.stringify(data));
 };
 
-export async function pushToGas(gasUrl, payload) {
+export async function pushToGas(gasUrl, payload, adminKey = '') {
   if (!gasUrl) return false;
   try {
+    const securePayload = {
+      ...payload,
+      token: APP_TOKEN,
+      ...(adminKey ? { adminKey } : {})
+    };
     const res = await fetch(gasUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(securePayload)
     });
     const json = await res.json();
     return json.status === 'success' ? json : false;
@@ -135,13 +141,18 @@ export async function pushToGas(gasUrl, payload) {
   }
 }
 
-export async function pullFromGas(gasUrl, ssId = '') {
+export async function pullFromGas(gasUrl, ssId = '', adminKey = '') {
   if (!gasUrl) return null;
   try {
-    const query = ssId
-      ? `?action=syncAll&ssId=${encodeURIComponent(ssId)}&_t=${Date.now()}`
-      : `?action=syncAll&_t=${Date.now()}`;
-    const res = await fetch(`${gasUrl}${query}`, { cache: 'no-store' });
+    const params = new URLSearchParams({
+      action: 'syncAll',
+      token: APP_TOKEN,
+      _t: String(Date.now())
+    });
+    if (ssId) params.set('ssId', ssId);
+    if (adminKey) params.set('adminKey', adminKey);
+
+    const res = await fetch(`${gasUrl}?${params.toString()}`, { cache: 'no-store' });
     const json = await res.json();
     return json.status === 'success' ? json : null;
   } catch (e) {
