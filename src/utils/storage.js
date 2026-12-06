@@ -2,7 +2,8 @@ const KEYS = {
   PRODUCTS: 'umkm_pos_products',
   TRANSACTIONS: 'umkm_pos_transactions',
   SETTINGS: 'umkm_pos_settings',
-  QUEUE: 'umkm_pos_sync_queue'
+  QUEUE: 'umkm_pos_sync_queue',
+  VERSION: 'umkm_pos_last_modified'
 };
 
 export const ADMIN_CODE = 'AdmDabar1';
@@ -113,11 +114,16 @@ export const loadCache = () => {
       ...savedSettings,
       gasUrl: savedSettings.gasUrl || DEFAULT_SETTINGS.gasUrl
     },
-    queue: JSON.parse(localStorage.getItem(KEYS.QUEUE) || '[]')
+    queue: JSON.parse(localStorage.getItem(KEYS.QUEUE) || '[]'),
+    lastModified: localStorage.getItem(KEYS.VERSION) || '0'
   };
 };
 
 export const saveCache = (key, data) => {
+  if (key === 'VERSION') {
+    localStorage.setItem(KEYS.VERSION, String(data || '0'));
+    return;
+  }
   localStorage.setItem(KEYS[key], JSON.stringify(data));
 };
 
@@ -135,9 +141,30 @@ export async function pushToGas(gasUrl, payload, adminKey = '') {
       body: JSON.stringify(securePayload)
     });
     const json = await res.json();
+    if (json.status === 'success' && json.lastModified) {
+      saveCache('VERSION', json.lastModified);
+    }
     return json.status === 'success' ? json : false;
   } catch (e) {
     return false;
+  }
+}
+
+export async function checkGasVersion(gasUrl, ssId = '') {
+  if (!gasUrl) return null;
+  try {
+    const params = new URLSearchParams({
+      action: 'checkVersion',
+      token: APP_TOKEN,
+      _t: String(Date.now())
+    });
+    if (ssId) params.set('ssId', ssId);
+
+    const res = await fetch(`${gasUrl}?${params.toString()}`, { cache: 'no-store' });
+    const json = await res.json();
+    return json.status === 'success' ? json : null;
+  } catch (e) {
+    return null;
   }
 }
 
@@ -154,6 +181,9 @@ export async function pullFromGas(gasUrl, ssId = '', adminKey = '') {
 
     const res = await fetch(`${gasUrl}?${params.toString()}`, { cache: 'no-store' });
     const json = await res.json();
+    if (json.status === 'success' && json.lastModified) {
+      saveCache('VERSION', json.lastModified);
+    }
     return json.status === 'success' ? json : null;
   } catch (e) {
     return null;

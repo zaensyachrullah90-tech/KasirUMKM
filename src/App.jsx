@@ -5,6 +5,7 @@ import {
   saveCache,
   pushToGas,
   pullFromGas,
+  checkGasVersion,
   DEFAULT_SETTINGS,
   ADMIN_CODE
 } from './utils/storage';
@@ -29,9 +30,10 @@ export default function App() {
   const [transactions, setTransactions] = useState(initial.transactions);
   const [settings, setSettings] = useState(initial.settings);
   const [syncQueue, setSyncQueue] = useState(initial.queue);
-  const [syncing, setSyncing] = useState(false);
+  const [manualSyncing, setManualSyncing] = useState(false);
 
   const isSyncingRef = useRef(false);
+  const serverVersionRef = useRef(initial.lastModified || '0');
   const mutationLockUntilRef = useRef(0);
   const channelRef = useRef(null);
   const latestStateRef = useRef({ products, transactions, settings, isAdmin });
@@ -44,7 +46,7 @@ export default function App() {
     localStorage.setItem(TAB_STORAGE_KEY, activeTab);
   }, [activeTab]);
 
-  const lockMutation = (ms = 6000) => {
+  const lockMutation = (ms = 5000) => {
     mutationLockUntilRef.current = Date.now() + ms;
   };
 
@@ -55,66 +57,104 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const syncFromStorage = () => {
+      const fresh = loadCache();
+      serverVersionRef.current = fresh.lastModified || serverVersionRef.current;
+      setProducts(fresh.products);
+      setTransactions(fresh.transactions);
+      setSettings(fresh.settings);
+      setSyncQueue(fresh.queue);
+    };
+
+    window.addEventListener('storage', syncFromStorage);
+
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('umkm_pos_realtime_channel');
       channelRef.current = ch;
-      ch.onmessage = () => {
-        const fresh = loadCache();
-        setProducts(fresh.products);
-        setTransactions(fresh.transactions);
-        setSettings(fresh.settings);
+      ch.onmessage = syncFromStorage;
+      return () => {
+        window.removeEventListener('storage', syncFromStorage);
+        ch.close();
       };
-      return () => ch.close();
     }
+
+    return () => window.removeEventListener('storage', syncFromStorage);
   }, []);
 
-  const backgroundSync = useCallback(async (force = false, overrideAdmin = null) => {
+  const syncIfChanged = useCallback(async ({ forcePull = false, showSpinner = false, overrideAdmin = null } = {}) => {
     const current = latestStateRef.current;
     if (!current.settings.gasUrl || isSyncingRef.current) return;
-    if (!force && Date.now() < mutationLockUntilRef.current) return;
+    if (!forcePull && Date.now() < mutationLockUntilRef.current) return;
 
     const effectiveAdmin = overrideAdmin !== null ? overrideAdmin : current.isAdmin;
     const adminKey = effectiveAdmin ? ADMIN_CODE : '';
 
     isSyncingRef.current = true;
-    setSyncing(true);
+    if (showSpinner) setManualSyncing(true);
 
     try {
+      // 1. Kirim antrean offline jika ada
       const currentQueue = JSON.parse(localStorage.getItem('umkm_pos_sync_queue') || '[]');
       const remainingQueue = [];
+      let pushedAny = false;
+
       for (const item of currentQueue) {
-        const ok = await pushToGas(current.settings.gasUrl, item, adminKey);
-        if (!ok) remainingQueue.push(item);
+        const res = await pushToGas(current.settings.gasUrl, item, adminKey);
+        if (res) {
+          pushedAny = true;
+          if (res.lastModified) serverVersionRef.current = String(res.lastModified);
+        } else {
+          remainingQueue.push(item);
+        }
       }
+
       if (remainingQueue.length !== currentQueue.length) {
         setSyncQueue(remainingQueue);
         saveCache('QUEUE', remainingQueue);
       }
 
-      if (!force && Date.now() < mutationLockUntilRef.current) return;
+      if (remainingQueue.length > 0) return;
+      if (!forcePull && Date.now() < mutationLockUntilRef.current) return;
 
+      // 2. Cek apakah ada perubahan di server (tanpa menarik seluruh data jika versi sama)
+      if (!forcePull && !pushedAny) {
+        const meta = await checkGasVersion(current.settings.gasUrl, current.settings.spreadsheetId);
+        if (!meta) return;
+
+        const remoteVersion = String(meta.lastModified || '0');
+        const hasLocalData = latestStateRef.current.products.length > 0 || latestStateRef.current.transactions.length > 0;
+        if (remoteVersion === serverVersionRef.current && hasLocalData) {
+          return; // Tidak ada perubahan -> 0 beban server
+        }
+      }
+
+      // 3. Tarik data lengkap hanya karena ada perubahan atau diminta manual
       const remote = await pullFromGas(current.settings.gasUrl, current.settings.spreadsheetId, adminKey);
       if (remote && remote.status === 'success' && remote.data) {
-        if (!force && Date.now() < mutationLockUntilRef.current) return;
+        if (!forcePull && Date.now() < mutationLockUntilRef.current) return;
+
+        if (remote.lastModified) {
+          serverVersionRef.current = String(remote.lastModified);
+        }
 
         const centralSsId = remote.ssId || current.settings.spreadsheetId;
         const centralSsUrl = remote.spreadsheetUrl || current.settings.spreadsheetUrl;
 
-        if (Array.isArray(remote.data.products) && remainingQueue.length === 0) {
+        if (Array.isArray(remote.data.products)) {
           if (JSON.stringify(remote.data.products) !== JSON.stringify(latestStateRef.current.products)) {
             setProducts(remote.data.products);
             saveCache('PRODUCTS', remote.data.products);
           }
         }
 
-        if (Array.isArray(remote.data.transactions) && remainingQueue.length === 0) {
+        if (Array.isArray(remote.data.transactions)) {
           if (JSON.stringify(remote.data.transactions) !== JSON.stringify(latestStateRef.current.transactions)) {
             setTransactions(remote.data.transactions);
             saveCache('TRANSACTIONS', remote.data.transactions);
           }
         }
 
-        if (!effectiveAdmin && remainingQueue.length === 0) {
+        if (!effectiveAdmin) {
           const mergedSettings = {
             ...latestStateRef.current.settings,
             ...(remote.data.settings || {}),
@@ -131,7 +171,7 @@ export default function App() {
       }
     } finally {
       isSyncingRef.current = false;
-      setSyncing(false);
+      if (showSpinner) setManualSyncing(false);
     }
   }, []);
 
@@ -139,7 +179,7 @@ export default function App() {
     setIsAdmin(nextAdminState);
     if (nextAdminState) {
       sessionStorage.setItem(ADMIN_SESSION_KEY, '1');
-      backgroundSync(true, true);
+      syncIfChanged({ forcePull: true, showSpinner: false, overrideAdmin: true });
     } else {
       sessionStorage.removeItem(ADMIN_SESSION_KEY);
       setProducts(prev => {
@@ -148,40 +188,51 @@ export default function App() {
         return sanitized;
       });
     }
-  }, [backgroundSync]);
+  }, [syncIfChanged]);
 
   useEffect(() => {
-    backgroundSync(true);
+    // Sinkronisasi awal secara senyap tanpa spinner mengganggu
+    syncIfChanged({ forcePull: false, showSpinner: false });
 
+    // Interval hemat (25 detik) hanya mengecek angka versi ringan jika tab terlihat
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        backgroundSync(false);
+        syncIfChanged({ forcePull: false, showSpinner: false });
       }
-    }, 3000);
+    }, 25000);
 
-    const onFocusOrOnline = () => backgroundSync(false);
-    window.addEventListener('online', onFocusOrOnline);
-    window.addEventListener('focus', onFocusOrOnline);
+    const onWakeUp = () => {
+      if (document.visibilityState === 'visible') {
+        syncIfChanged({ forcePull: false, showSpinner: false });
+      }
+    };
+
+    window.addEventListener('online', onWakeUp);
+    window.addEventListener('focus', onWakeUp);
+    document.addEventListener('visibilitychange', onWakeUp);
 
     return () => {
       clearInterval(intervalId);
-      window.removeEventListener('online', onFocusOrOnline);
-      window.removeEventListener('focus', onFocusOrOnline);
+      window.removeEventListener('online', onWakeUp);
+      window.removeEventListener('focus', onWakeUp);
+      document.removeEventListener('visibilitychange', onWakeUp);
     };
-  }, [backgroundSync]);
+  }, [syncIfChanged]);
 
-  const enqueueOrPush = useCallback(async (payload, targetSettings = settings) => {
+  const pushImmediate = useCallback(async (payload, targetSettings = settings) => {
     if (!targetSettings.gasUrl) return false;
     const adminKey = latestStateRef.current.isAdmin ? ADMIN_CODE : '';
-    const ok = await pushToGas(targetSettings.gasUrl, payload, adminKey);
-    if (!ok) {
-      setSyncQueue(prev => {
-        const next = [...prev, payload];
-        saveCache('QUEUE', next);
-        return next;
-      });
+    const res = await pushToGas(targetSettings.gasUrl, payload, adminKey);
+    if (res) {
+      if (res.lastModified) serverVersionRef.current = String(res.lastModified);
+      return true;
     }
-    return !!ok;
+    setSyncQueue(prev => {
+      const next = [...prev, payload];
+      saveCache('QUEUE', next);
+      return next;
+    });
+    return false;
   }, [settings]);
 
   const actions = useMemo(() => ({
@@ -203,7 +254,7 @@ export default function App() {
       saveCache('PRODUCTS', updatedProducts);
       broadcastLocalUpdate();
 
-      return await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'addTransaction', data: tx });
+      return await pushImmediate({ ssId: settings.spreadsheetId, action: 'addTransaction', data: tx });
     },
 
     updateTransaction: async (updatedTx) => {
@@ -215,7 +266,7 @@ export default function App() {
 
       if (!latestStateRef.current.isAdmin) {
         broadcastLocalUpdate();
-        return await enqueueOrPush({
+        return await pushImmediate({
           ssId: settings.spreadsheetId,
           action: 'syncTransactions',
           data: nextTxs
@@ -246,7 +297,7 @@ export default function App() {
       }
 
       broadcastLocalUpdate();
-      return await enqueueOrPush({
+      return await pushImmediate({
         ssId: settings.spreadsheetId,
         action: 'syncTransactionsAndProducts',
         data: { transactions: nextTxs, products: nextProds }
@@ -275,7 +326,7 @@ export default function App() {
       }
 
       broadcastLocalUpdate();
-      return await enqueueOrPush({
+      return await pushImmediate({
         ssId: settings.spreadsheetId,
         action: 'syncTransactionsAndProducts',
         data: { transactions: nextTxs, products: nextProds }
@@ -288,7 +339,7 @@ export default function App() {
       setProducts(updatedProducts);
       saveCache('PRODUCTS', updatedProducts);
       broadcastLocalUpdate();
-      return await enqueueOrPush({
+      return await pushImmediate({
         ssId: settings.spreadsheetId,
         action: 'syncProducts',
         data: updatedProducts
@@ -297,11 +348,11 @@ export default function App() {
 
     saveSettings: async (updatedSettings) => {
       if (!latestStateRef.current.isAdmin) return false;
-      lockMutation(10000);
+      lockMutation(8000);
       setSettings(updatedSettings);
       saveCache('SETTINGS', updatedSettings);
       broadcastLocalUpdate();
-      return await enqueueOrPush(
+      return await pushImmediate(
         {
           ssId: updatedSettings.spreadsheetId,
           action: 'saveSettings',
@@ -313,8 +364,8 @@ export default function App() {
 
     connectSpreadsheet: async (newSettings) => {
       if (!latestStateRef.current.isAdmin) return false;
-      lockMutation(10000);
-      setSyncing(true);
+      lockMutation(8000);
+      setManualSyncing(true);
       setSettings(newSettings);
       saveCache('SETTINGS', newSettings);
 
@@ -329,6 +380,7 @@ export default function App() {
       );
 
       if (res && res.data) {
+        if (res.lastModified) serverVersionRef.current = String(res.lastModified);
         const newProds = res.data.products || [];
         const newTxs = res.data.transactions || [];
         const mergedSet = {
@@ -348,29 +400,29 @@ export default function App() {
         saveCache('TRANSACTIONS', newTxs);
         saveCache('SETTINGS', mergedSet);
         broadcastLocalUpdate();
-        setSyncing(false);
+        setManualSyncing(false);
         return true;
       }
-      setSyncing(false);
+      setManualSyncing(false);
       return false;
     },
 
     pushFullDatabase: async () => {
       if (!latestStateRef.current.isAdmin) return;
-      lockMutation(10000);
-      setSyncing(true);
-      await enqueueOrPush({
+      lockMutation(8000);
+      setManualSyncing(true);
+      await pushImmediate({
         ssId: settings.spreadsheetId,
         action: 'restoreAll',
         data: { products, transactions, settings }
       });
-      setSyncing(false);
+      setManualSyncing(false);
     },
 
     restoreBackup: async (backupData) => {
       if (!latestStateRef.current.isAdmin) return;
-      lockMutation(10000);
-      setSyncing(true);
+      lockMutation(8000);
+      setManualSyncing(true);
       const nextProds = backupData.products || [];
       const nextTxs = backupData.transactions || [];
       const nextSettings = backupData.settings
@@ -392,17 +444,17 @@ export default function App() {
       saveCache('SETTINGS', nextSettings);
       broadcastLocalUpdate();
 
-      await enqueueOrPush({
+      await pushImmediate({
         ssId: nextSettings.spreadsheetId,
         action: 'restoreAll',
         data: { products: nextProds, transactions: nextTxs, settings: nextSettings }
       });
-      setSyncing(false);
+      setManualSyncing(false);
     },
 
     clearTransactions: async (restoreAllStock = true) => {
       if (!latestStateRef.current.isAdmin) return;
-      lockMutation(10000);
+      lockMutation(8000);
       let nextProds = products;
       if (restoreAllStock && transactions.length > 0) {
         const restoreMap = {};
@@ -422,17 +474,16 @@ export default function App() {
       saveCache('TRANSACTIONS', []);
       broadcastLocalUpdate();
 
-      await enqueueOrPush({
+      await pushImmediate({
         ssId: settings.spreadsheetId,
         action: 'syncTransactionsAndProducts',
         data: { transactions: [], products: nextProds }
       });
     }
-  }), [transactions, products, settings, enqueueOrPush, broadcastLocalUpdate]);
+  }), [transactions, products, settings, pushImmediate, broadcastLocalUpdate]);
 
   const handleSwitchTab = (tabId) => {
     setActiveTab(tabId);
-    backgroundSync(false);
   };
 
   const activeMenu = MENU_ITEMS.find(m => m.id === activeTab) || MENU_ITEMS[0];
@@ -470,11 +521,11 @@ export default function App() {
           </nav>
 
           <button
-            onClick={() => backgroundSync(true)}
+            onClick={() => syncIfChanged({ forcePull: true, showSpinner: true })}
             className="flex items-center gap-1.5 text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-700 border-b-2 px-3 py-1.5 rounded-xl active:translate-y-0.5 transition"
-            title="Sinkronisasi Real-Time Pusat"
+            title="Tarik Ulang Manual dari Pusat"
           >
-            {syncing ? (
+            {manualSyncing ? (
               <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin" />
             ) : settings.spreadsheetId ? (
               <Cloud className="w-3.5 h-3.5 text-emerald-400" />
@@ -482,8 +533,8 @@ export default function App() {
               <CloudOff className="w-3.5 h-3.5 text-slate-400" />
             )}
             <span className="hidden sm:inline">
-              {syncing
-                ? 'Sync...'
+              {manualSyncing
+                ? 'Menyinkron...'
                 : syncQueue.length > 0
                 ? `Antrean (${syncQueue.length})`
                 : settings.spreadsheetId
@@ -500,7 +551,7 @@ export default function App() {
           transactions={transactions}
           settings={settings}
           actions={actions}
-          syncing={syncing}
+          syncing={manualSyncing}
           isAdmin={isAdmin}
           setIsAdmin={handleSetIsAdmin}
         />
