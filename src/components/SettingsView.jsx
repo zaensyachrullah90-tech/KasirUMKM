@@ -1,0 +1,435 @@
+import React, { useState, useRef } from 'react';
+import {
+  Database, Save, RefreshCw, Gift, Percent,
+  Lock, Unlock, Eye, EyeOff, ShieldCheck,
+  Download, Upload, CloudUpload, Trash2
+} from 'lucide-react';
+import {
+  ADMIN_CODE,
+  extractSpreadsheetId,
+  formatRibuan,
+  parseRibuan,
+  getWitaDateTime
+} from '../utils/storage';
+
+function RupiahInput({ value, onChange, placeholder = '0', className = '' }) {
+  const displayValue = value === '' || value === null || value === undefined
+    ? ''
+    : formatRibuan(value);
+
+  const handleChange = (e) => {
+    const raw = e.target.value.replace(/\D/g, '');
+    onChange(raw === '' ? 0 : parseRibuan(raw));
+  };
+
+  return (
+    <div className={`input-3d flex items-center overflow-hidden ${className}`}>
+      <span className="px-3 py-2 bg-slate-200/70 text-slate-700 font-extrabold text-xs border-r border-slate-200 select-none">
+        Rp
+      </span>
+      <input
+        type="text"
+        inputMode="numeric"
+        value={displayValue}
+        onChange={handleChange}
+        placeholder={placeholder}
+        className="w-full px-3 py-2 bg-transparent text-xs font-bold text-slate-900 focus:outline-none"
+      />
+    </div>
+  );
+}
+
+export default function SettingsView({
+  products,
+  transactions,
+  settings,
+  actions,
+  syncing,
+  isAdmin,
+  setIsAdmin
+}) {
+  const [adminInput, setAdminInput] = useState('');
+  const [showCode, setShowCode] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  const [formSettings, setFormSettings] = useState(settings);
+  const [statusMsg, setStatusMsg] = useState('');
+  const fileInputRef = useRef(null);
+
+  const showToast = (msg) => {
+    setStatusMsg(msg);
+    setTimeout(() => setStatusMsg(''), 4000);
+  };
+
+  const handleUnlockAdmin = (e) => {
+    e.preventDefault();
+    if (adminInput.trim() === ADMIN_CODE) {
+      setIsAdmin(true);
+      setAdminInput('');
+      setAuthError('');
+    } else {
+      setAuthError('Kode admin salah. Silakan coba lagi.');
+    }
+  };
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-md mx-auto mt-6">
+        <div className="card-3d p-6 text-center space-y-4">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-slate-800 to-slate-950 text-emerald-400 flex items-center justify-center shadow-xl border-b-4 border-slate-700">
+            <Lock className="w-7 h-7" />
+          </div>
+          <div>
+            <h2 className="text-base font-extrabold text-slate-900">Area Khusus Admin</h2>
+            <p className="text-xs text-slate-500 mt-1">
+              Masukkan kode akses admin untuk mengelola nama toko, database, backup, dan promo.
+            </p>
+          </div>
+
+          <form onSubmit={handleUnlockAdmin} className="space-y-3 text-left">
+            <div className="relative">
+              <input
+                type={showCode ? 'text' : 'password'}
+                value={adminInput}
+                onChange={(e) => {
+                  setAdminInput(e.target.value);
+                  if (authError) setAuthError('');
+                }}
+                placeholder="Masukkan kode admin..."
+                className="input-3d w-full pl-3.5 pr-10 py-2.5 text-sm font-semibold"
+              />
+              <button
+                type="button"
+                onClick={() => setShowCode(!showCode)}
+                className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-600"
+              >
+                {showCode ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+
+            {authError && (
+              <p className="text-xs font-semibold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-2 rounded-xl">
+                {authError}
+              </p>
+            )}
+
+            <button type="submit" className="btn-3d-emerald w-full py-3 text-xs flex items-center justify-center gap-2">
+              <Unlock className="w-4 h-4" /> Buka Kunci Admin
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  const handleSaveAllSettings = async () => {
+    const ssId = extractSpreadsheetId(formSettings.spreadsheetUrl);
+    const updated = { ...formSettings, spreadsheetId: ssId };
+    setFormSettings(updated);
+    actions.saveSettings(updated);
+    showToast('Nama toko & pengaturan tersimpan otomatis!');
+  };
+
+  const handleSwitchSpreadsheet = async () => {
+    const ssId = extractSpreadsheetId(formSettings.spreadsheetUrl);
+    if (!formSettings.gasUrl || !ssId) {
+      showToast('Isi URL GAS dan Link Spreadsheet terlebih dahulu!');
+      return;
+    }
+    const updated = { ...formSettings, spreadsheetId: ssId };
+    setFormSettings(updated);
+    const ok = await actions.connectSpreadsheet(updated);
+    showToast(ok ? 'Spreadsheet baru terhubung & tab otomatis dibuat!' : 'Gagal terhubung. Cek izin akses Spreadsheet.');
+  };
+
+  // Backup seluruh database ke file JSON
+  const handleDownloadBackup = () => {
+    const { date, time } = getWitaDateTime();
+    const backupPayload = {
+      app: 'KASIR-UMKM-3D',
+      exportedAt: `${date} ${time}`,
+      settings: formSettings,
+      products,
+      transactions
+    };
+    const blob = new Blob([JSON.stringify(backupPayload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `Backup_POS_${(formSettings.storeName || 'UMKM').replace(/\s+/g, '_')}_${date}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast('File backup database berhasil diunduh!');
+  };
+
+  // Restore / Import seluruh database dari file JSON
+  const handleRestoreFile = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async (evt) => {
+      try {
+        const parsed = JSON.parse(evt.target.result);
+        if (!Array.isArray(parsed.products) || !Array.isArray(parsed.transactions)) {
+          showToast('Format file backup tidak valid!');
+          return;
+        }
+        if (!window.confirm(`Pulihkan ${parsed.products.length} barang & ${parsed.transactions.length} transaksi dari backup?`)) {
+          return;
+        }
+        await actions.restoreBackup(parsed);
+        if (parsed.settings) {
+          setFormSettings(prev => ({ ...prev, ...parsed.settings }));
+        }
+        showToast('Database berhasil dipulihkan & disinkronkan ke Spreadsheet!');
+      } catch (err) {
+        showToast('Gagal membaca file backup JSON.');
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
+
+  const handleForcePushAll = async () => {
+    await actions.pushFullDatabase();
+    showToast('Seluruh database lokal berhasil dikirim & diperbarui ke Google Spreadsheet!');
+  };
+
+  const handleClearTransactions = async () => {
+    if (!window.confirm('Yakin hapus SEMUA riwayat transaksi? Pastikan sudah download backup terlebih dahulu!')) return;
+    await actions.clearTransactions();
+    showToast('Semua data transaksi berhasil dikosongkan.');
+  };
+
+  return (
+    <div className="space-y-4 pb-8">
+      {/* Bar Status Mode Admin */}
+      <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
+        <div className="flex items-center gap-2 text-xs font-bold">
+          <ShieldCheck className="w-4 h-4 text-emerald-400" />
+          <span>Mode Admin Aktif (CRUD Database Penuh)</span>
+        </div>
+        <button
+          onClick={() => setIsAdmin(false)}
+          className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 border-b-2 border-rose-800 active:translate-y-0.5"
+        >
+          <Lock className="w-3.5 h-3.5" /> Kunci Admin
+        </button>
+      </div>
+
+      {statusMsg && (
+        <div className="bg-emerald-700 text-white text-xs px-4 py-3 rounded-xl font-bold shadow-lg border-b-4 border-emerald-900">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* 1. Identitas Toko & Database Google Spreadsheet */}
+      <div className="card-3d p-4 space-y-3">
+        <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+          <Database className="w-4 h-4 text-emerald-600" /> Identitas Toko & Database Spreadsheet
+        </h3>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Nama Toko / UMKM</label>
+            <input
+              type="text"
+              value={formSettings.storeName}
+              onChange={e => setFormSettings({ ...formSettings, storeName: e.target.value })}
+              className="input-3d w-full px-3 py-2 font-extrabold text-slate-900"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Alamat Singkat</label>
+            <input
+              type="text"
+              value={formSettings.storeAddress}
+              onChange={e => setFormSettings({ ...formSettings, storeAddress: e.target.value })}
+              className="input-3d w-full px-3 py-2 font-semibold"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-bold text-slate-600 mb-1">URL Web App GAS (Otomatis Terpasang)</label>
+            <input
+              type="text"
+              placeholder="https://script.google.com/macros/s/xxxx/exec"
+              value={formSettings.gasUrl}
+              onChange={e => setFormSettings({ ...formSettings, gasUrl: e.target.value })}
+              className="input-3d w-full px-3 py-2 text-[11px]"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-bold text-slate-600 mb-1">Link Google Spreadsheet (Bisa diganti kapan saja)</label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                placeholder="https://docs.google.com/spreadsheets/d/..."
+                value={formSettings.spreadsheetUrl}
+                onChange={e => setFormSettings({ ...formSettings, spreadsheetUrl: e.target.value })}
+                className="input-3d flex-1 px-3 py-2"
+              />
+              <button
+                type="button"
+                onClick={handleSwitchSpreadsheet}
+                disabled={syncing}
+                className="btn-3d-emerald px-4 py-2 flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                Hubungkan Sheet
+              </button>
+            </div>
+            {formSettings.spreadsheetId && (
+              <p className="text-[11px] text-slate-400 mt-1">ID Aktif: {formSettings.spreadsheetId}</p>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 2. Diskon & Hadiah Minimal Belanja */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="card-3d p-4 space-y-3 text-xs">
+          <div className="flex items-center justify-between">
+            <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+              <Percent className="w-4 h-4 text-blue-600" /> Aturan Diskon Otomatis
+            </h3>
+            <input
+              type="checkbox"
+              checked={String(formSettings.discountEnabled) === 'true'}
+              onChange={e => setFormSettings({ ...formSettings, discountEnabled: e.target.checked })}
+              className="w-4 h-4 accent-emerald-600"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Tipe Diskon</label>
+              <select
+                value={formSettings.discountType}
+                onChange={e => setFormSettings({ ...formSettings, discountType: e.target.value })}
+                className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
+              >
+                <option value="percent">Persentase (%)</option>
+                <option value="nominal">Potongan (Rp)</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">
+                {formSettings.discountType === 'percent' ? 'Nilai Diskon (%)' : 'Potongan Harga'}
+              </label>
+              {formSettings.discountType === 'percent' ? (
+                <input
+                  type="number"
+                  value={formSettings.discountValue}
+                  onChange={e => setFormSettings({ ...formSettings, discountValue: e.target.value })}
+                  className="input-3d w-full px-3 py-2 font-bold"
+                />
+              ) : (
+                <RupiahInput
+                  value={formSettings.discountValue}
+                  onChange={val => setFormSettings({ ...formSettings, discountValue: val })}
+                />
+              )}
+            </div>
+            <div className="col-span-2">
+              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja</label>
+              <RupiahInput
+                value={formSettings.discountMinSpend}
+                onChange={val => setFormSettings({ ...formSettings, discountMinSpend: val })}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="card-3d p-4 space-y-3 text-xs">
+          <div className="flex items-center justify-between">
+            <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+              <Gift className="w-4 h-4 text-amber-500" /> Hadiah Minimal Belanja
+            </h3>
+            <input
+              type="checkbox"
+              checked={String(formSettings.giftEnabled) === 'true'}
+              onChange={e => setFormSettings({ ...formSettings, giftEnabled: e.target.checked })}
+              className="w-4 h-4 accent-emerald-600"
+            />
+          </div>
+          <div className="space-y-2.5">
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja Dapat Hadiah</label>
+              <RupiahInput
+                value={formSettings.giftMinSpend}
+                onChange={val => setFormSettings({ ...formSettings, giftMinSpend: val })}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Nama Hadiah Gratis</label>
+              <input
+                type="text"
+                placeholder="Contoh: Es Teh Manis / Pouch"
+                value={formSettings.giftName}
+                onChange={e => setFormSettings({ ...formSettings, giftName: e.target.value })}
+                className="input-3d w-full px-3 py-2 font-semibold"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <button
+        onClick={handleSaveAllSettings}
+        className="btn-3d-dark w-full sm:w-auto px-6 py-3 text-xs flex items-center justify-center gap-2"
+      >
+        <Save className="w-4 h-4" /> Simpan Nama Toko & Pengaturan
+      </button>
+
+      {/* 3. Backup, Restore & Manajemen Database Keseluruhan */}
+      <div className="card-3d p-4 space-y-3">
+        <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-blue-600" /> Backup, Restore & Sinkronisasi Database Penuh
+        </h3>
+        <p className="text-xs text-slate-500">
+          Kelola seluruh database ({products.length} barang & {transactions.length} transaksi) secara menyeluruh.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={handleDownloadBackup}
+            className="btn-3d-emerald py-2.5 px-3 flex items-center justify-center gap-1.5"
+          >
+            <Download className="w-4 h-4" /> Backup JSON
+          </button>
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            className="btn-3d-dark py-2.5 px-3 flex items-center justify-center gap-1.5"
+          >
+            <Upload className="w-4 h-4 text-emerald-400" /> Restore Backup
+          </button>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json"
+            onChange={handleRestoreFile}
+            className="hidden"
+          />
+
+          <button
+            type="button"
+            onClick={handleForcePushAll}
+            disabled={syncing}
+            className="tile-3d py-2.5 px-3 font-bold text-slate-800 flex items-center justify-center gap-1.5"
+          >
+            <CloudUpload className="w-4 h-4 text-blue-600" /> Update Semua ke Sheet
+          </button>
+
+          <button
+            type="button"
+            onClick={handleClearTransactions}
+            className="btn-3d-rose py-2.5 px-3 flex items-center justify-center gap-1.5"
+          >
+            <Trash2 className="w-4 h-4" /> Reset Transaksi
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
