@@ -1,5 +1,8 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Plus, Minus, Trash2, Gift, Percent, CheckCircle2, Printer, ShoppingBag, Sparkles } from 'lucide-react';
+import {
+  Search, Plus, Minus, Trash2, Gift, Percent,
+  CheckCircle2, Printer, ShoppingBag, Sparkles, Ticket, User, Phone
+} from 'lucide-react';
 import { formatRupiah, getWitaDateTime } from '../utils/storage';
 import { exportReceiptPDF } from '../utils/pdf';
 
@@ -7,6 +10,8 @@ export default function KasirView({ products, settings, actions }) {
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState([]);
   const [paymentMethod, setPaymentMethod] = useState('Tunai');
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
   const [lastTx, setLastTx] = useState(null);
 
   const filteredProducts = useMemo(() => {
@@ -59,7 +64,26 @@ export default function KasirView({ products, settings, actions }) {
     const giftName = eligibleGift ? settings.giftName : '-';
     const remainingForGift = giftEnabled && !eligibleGift && subtotal > 0 ? Math.max(0, giftMin - subtotal) : 0;
 
-    return { subtotal, discount, total, eligibleGift, giftName, remainingForGift };
+    // Hitung Kupon Undian Otomatis
+    const couponEnabled = String(settings.couponEnabled) === 'true';
+    const couponMin = Math.max(1, Number(settings.couponMinSpend || 50000));
+    let couponCount = 0;
+    if (couponEnabled && total >= couponMin && total > 0) {
+      couponCount = settings.couponMode === 'single' ? 1 : Math.floor(total / couponMin);
+    }
+    const remainingForCoupon =
+      couponEnabled && couponCount === 0 && total > 0 ? Math.max(0, couponMin - total) : 0;
+
+    return {
+      subtotal,
+      discount,
+      total,
+      eligibleGift,
+      giftName,
+      remainingForGift,
+      couponCount,
+      remainingForCoupon
+    };
   }, [cart, settings]);
 
   const handleCheckout = () => {
@@ -75,12 +99,17 @@ export default function KasirView({ products, settings, actions }) {
       discount: summary.discount,
       total: summary.total,
       gift: summary.giftName,
-      paymentMethod
+      paymentMethod,
+      couponCount: summary.couponCount,
+      customerName: summary.couponCount > 0 ? customerName.trim() : '',
+      customerPhone: summary.couponCount > 0 ? customerPhone.trim() : ''
     };
 
     actions.addTransaction(tx);
     setLastTx(tx);
     setCart([]);
+    setCustomerName('');
+    setCustomerPhone('');
   };
 
   return (
@@ -148,7 +177,10 @@ export default function KasirView({ products, settings, actions }) {
           <div className="card-3d bg-gradient-to-r from-emerald-50 to-teal-50 border-emerald-200 p-3.5 flex items-center justify-between">
             <div className="flex items-center gap-2 text-emerald-900 text-xs font-semibold">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-              <span>Tersimpan ({lastTx.time})</span>
+              <span>
+                Tersimpan ({lastTx.time})
+                {lastTx.couponCount > 0 ? ` • +${lastTx.couponCount} Kupon` : ''}
+              </span>
             </div>
             <button
               onClick={() => exportReceiptPDF(lastTx, settings)}
@@ -214,6 +246,46 @@ export default function KasirView({ products, settings, actions }) {
             <div className="bg-slate-50 border border-slate-200/70 text-slate-600 p-2 rounded-xl text-[11px] flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               <span>Tambah <b>{formatRupiah(summary.remainingForGift)}</b> lagi untuk hadiah <b>{settings.giftName}</b></span>
+            </div>
+          )}
+
+          {/* Info Kupon Undian + Input Nama & No. Telepon */}
+          {summary.couponCount > 0 && (
+            <div className="bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-300 border-b-2 p-3 rounded-xl space-y-2 shadow-sm">
+              <div className="flex items-center justify-between text-xs font-extrabold text-amber-900">
+                <span className="flex items-center gap-1.5">
+                  <Ticket className="w-4 h-4 text-amber-600" />
+                  Dapat {summary.couponCount} {settings.couponName || 'Kupon Undian'}!
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="input-3d bg-white flex items-center px-2.5 py-1.5">
+                  <User className="w-3.5 h-3.5 text-slate-400 mr-1.5 shrink-0" />
+                  <input
+                    type="text"
+                    value={customerName}
+                    onChange={e => setCustomerName(e.target.value)}
+                    placeholder="Nama Peserta..."
+                    className="w-full bg-transparent text-xs font-bold focus:outline-none"
+                  />
+                </div>
+                <div className="input-3d bg-white flex items-center px-2.5 py-1.5">
+                  <Phone className="w-3.5 h-3.5 text-slate-400 mr-1.5 shrink-0" />
+                  <input
+                    type="tel"
+                    value={customerPhone}
+                    onChange={e => setCustomerPhone(e.target.value)}
+                    placeholder="No. Telepon / WA..."
+                    className="w-full bg-transparent text-xs font-bold focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+          {summary.remainingForCoupon > 0 && (
+            <div className="bg-slate-50 border border-slate-200/70 text-slate-600 p-2 rounded-xl text-[11px] flex items-center gap-1.5">
+              <Ticket className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span>Tambah <b>{formatRupiah(summary.remainingForCoupon)}</b> lagi untuk 1 <b>{settings.couponName || 'Kupon Undian'}</b></span>
             </div>
           )}
 

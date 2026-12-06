@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
-  Database, Save, RefreshCw, Gift, Percent,
+  Database, Save, RefreshCw, Gift, Percent, Ticket,
   Lock, Unlock, Eye, EyeOff, ShieldCheck,
   Download, Upload, CloudUpload, Trash2
 } from 'lucide-react';
@@ -89,7 +89,7 @@ export default function SettingsView({
           <div>
             <h2 className="text-base font-extrabold text-slate-900">Area Khusus Admin</h2>
             <p className="text-xs text-slate-500 mt-1">
-              Masukkan kode akses admin untuk mengelola nama toko, database pusat, backup, dan promo.
+              Masukkan kode akses admin untuk mengelola nama toko, database pusat, promo, dan kupon undian.
             </p>
           </div>
 
@@ -134,7 +134,7 @@ export default function SettingsView({
     const updated = { ...formSettings, spreadsheetId: ssId };
     setFormSettings(updated);
     await actions.saveSettings(updated);
-    showToast('Pengaturan tersimpan & otomatis berlaku di semua perangkat!');
+    showToast('Pengaturan tersimpan & langsung aktif real-time di semua device!');
   };
 
   const handleSwitchSpreadsheet = async () => {
@@ -201,9 +201,11 @@ export default function SettingsView({
   };
 
   const handleClearTransactions = async () => {
-    if (!window.confirm('Yakin hapus SEMUA riwayat transaksi? Pastikan sudah download backup terlebih dahulu!')) return;
-    await actions.clearTransactions();
-    showToast('Semua data transaksi berhasil dikosongkan.');
+    if (!window.confirm('Reset SEMUA riwayat transaksi & kupon undian serta kembalikan seluruh stok barang ke awal?')) {
+      return;
+    }
+    await actions.clearTransactions(true);
+    showToast('Semua transaksi dikosongkan & stok barang dikembalikan seperti awal.');
   };
 
   return (
@@ -211,7 +213,7 @@ export default function SettingsView({
       <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-bold">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>Mode Admin Aktif (1 Database Pusat Semua Device)</span>
+          <span>Mode Admin Aktif (Real-Time 1 Database Pusat)</span>
         </div>
         <button
           onClick={() => setIsAdmin(false)}
@@ -291,11 +293,12 @@ export default function SettingsView({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      {/* Pengaturan Diskon, Hadiah & Kupon Undian */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="card-3d p-4 space-y-3 text-xs">
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
-              <Percent className="w-4 h-4 text-blue-600" /> Aturan Diskon Otomatis
+              <Percent className="w-4 h-4 text-blue-600" /> Diskon Otomatis
             </h3>
             <input
               type="checkbox"
@@ -304,7 +307,7 @@ export default function SettingsView({
               className="w-4 h-4 accent-emerald-600"
             />
           </div>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-2.5">
             <div>
               <label className="block font-bold text-slate-600 mb-1">Tipe Diskon</label>
               <select
@@ -334,7 +337,7 @@ export default function SettingsView({
                 />
               )}
             </div>
-            <div className="col-span-2">
+            <div>
               <label className="block font-bold text-slate-600 mb-1">Minimal Belanja</label>
               <RupiahInput
                 value={formSettings.discountMinSpend}
@@ -347,7 +350,7 @@ export default function SettingsView({
         <div className="card-3d p-4 space-y-3 text-xs">
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
-              <Gift className="w-4 h-4 text-amber-500" /> Hadiah Minimal Belanja
+              <Gift className="w-4 h-4 text-amber-500" /> Hadiah Belanja
             </h3>
             <input
               type="checkbox"
@@ -358,7 +361,7 @@ export default function SettingsView({
           </div>
           <div className="space-y-2.5">
             <div>
-              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja Dapat Hadiah</label>
+              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja</label>
               <RupiahInput
                 value={formSettings.giftMinSpend}
                 onChange={val => setFormSettings({ ...formSettings, giftMinSpend: val })}
@@ -368,9 +371,53 @@ export default function SettingsView({
               <label className="block font-bold text-slate-600 mb-1">Nama Hadiah Gratis</label>
               <input
                 type="text"
-                placeholder="Contoh: Es Teh Manis / Pouch"
+                placeholder="Contoh: Es Teh Manis"
                 value={formSettings.giftName}
                 onChange={e => setFormSettings({ ...formSettings, giftName: e.target.value })}
+                className="input-3d w-full px-3 py-2 font-semibold"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="card-3d p-4 space-y-3 text-xs border-amber-200">
+          <div className="flex items-center justify-between">
+            <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
+              <Ticket className="w-4 h-4 text-orange-500" /> Kupon Undian
+            </h3>
+            <input
+              type="checkbox"
+              checked={String(formSettings.couponEnabled) === 'true'}
+              onChange={e => setFormSettings({ ...formSettings, couponEnabled: e.target.checked })}
+              className="w-4 h-4 accent-amber-600"
+            />
+          </div>
+          <div className="space-y-2.5">
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja / Kupon</label>
+              <RupiahInput
+                value={formSettings.couponMinSpend}
+                onChange={val => setFormSettings({ ...formSettings, couponMinSpend: val })}
+              />
+            </div>
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Sistem Hitung Kupon</label>
+              <select
+                value={formSettings.couponMode || 'multiple'}
+                onChange={e => setFormSettings({ ...formSettings, couponMode: e.target.value })}
+                className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
+              >
+                <option value="multiple">Kelipatan (mis: 100rb = 2 kupon)</option>
+                <option value="single">1 Kupon per Transaksi</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Label Kupon</label>
+              <input
+                type="text"
+                placeholder="Kupon Undian"
+                value={formSettings.couponName || 'Kupon Undian'}
+                onChange={e => setFormSettings({ ...formSettings, couponName: e.target.value })}
                 className="input-3d w-full px-3 py-2 font-semibold"
               />
             </div>

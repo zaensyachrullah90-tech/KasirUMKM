@@ -1,6 +1,7 @@
-import { Store, Package, LayoutDashboard, FileSpreadsheet, Settings } from 'lucide-react';
+import { Store, Package, Ticket, LayoutDashboard, FileSpreadsheet, Settings } from 'lucide-react';
 import KasirView from '../components/KasirView';
 import BarangView from '../components/BarangView';
+import KuponView from '../components/KuponView';
 import DashboardView from '../components/DashboardView';
 import DataView from '../components/DataView';
 import SettingsView from '../components/SettingsView';
@@ -21,6 +22,13 @@ export const MENU_ITEMS = [
     component: BarangView
   },
   {
+    id: 'kupon',
+    label: 'Kupon Undian',
+    mobileLabel: 'Kupon',
+    icon: Ticket,
+    component: KuponView
+  },
+  {
     id: 'dashboard',
     label: 'Dashboard',
     mobileLabel: 'Dashboard',
@@ -30,7 +38,7 @@ export const MENU_ITEMS = [
   {
     id: 'data',
     label: 'Penjualan',
-    mobileLabel: 'Penjualan',
+    mobileLabel: 'Nota',
     icon: FileSpreadsheet,
     component: DataView
   },

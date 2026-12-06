@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { FileDown, Search, Printer, Pencil, Trash2, Check, X } from 'lucide-react';
+import { FileDown, Search, Printer, Pencil, Trash2, Check, X, Ticket } from 'lucide-react';
 import { formatRupiah, formatRibuan, parseRibuan } from '../utils/storage';
 import { exportSalesReportPDF, exportReceiptPDF } from '../utils/pdf';
 
@@ -10,7 +10,16 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
   const [paymentFilter, setPaymentFilter] = useState('ALL');
 
   const [editingTxId, setEditingTxId] = useState(null);
-  const [editTxForm, setEditTxForm] = useState({ paymentMethod: 'Tunai', discount: '', gift: '', total: '' });
+  const [editTxForm, setEditTxForm] = useState({
+    items: [],
+    paymentMethod: 'Tunai',
+    discount: '0',
+    gift: '-',
+    total: '0',
+    couponCount: 0,
+    customerName: '',
+    customerPhone: ''
+  });
 
   const filtered = useMemo(() => {
     const q = keyword.toLowerCase().trim();
@@ -22,7 +31,8 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
         const matchId = t.id.toLowerCase().includes(q);
         const matchSummary = (t.summary || '').toLowerCase().includes(q);
         const matchGift = (t.gift || '').toLowerCase().includes(q);
-        return matchId || matchSummary || matchGift;
+        const matchCustomer = (t.customerName || '').toLowerCase().includes(q);
+        return matchId || matchSummary || matchGift || matchCustomer;
       }
       return true;
     });
@@ -38,27 +48,69 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
   const startEditTx = (tx) => {
     setEditingTxId(tx.id);
     setEditTxForm({
+      items: (tx.items || []).map(i => ({ ...i })),
       paymentMethod: tx.paymentMethod || 'Tunai',
       discount: formatRibuan(tx.discount || 0),
       gift: tx.gift || '-',
-      total: formatRibuan(tx.total || 0)
+      total: formatRibuan(tx.total || 0),
+      couponCount: Number(tx.couponCount || 0),
+      customerName: tx.customerName || '',
+      customerPhone: tx.customerPhone || ''
     });
   };
 
+  const handleEditItemQty = (idx, rawQty) => {
+    const newQty = Math.max(0, parseInt(String(rawQty || '0'), 10) || 0);
+    const nextItems = editTxForm.items.map((item, i) =>
+      i === idx ? { ...item, qty: newQty } : item
+    );
+    const newSubtotal = nextItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 0), 0);
+    const disc = parseRibuan(editTxForm.discount);
+    const nextTotal = Math.max(0, newSubtotal - disc);
+
+    setEditTxForm(prev => ({
+      ...prev,
+      items: nextItems,
+      total: formatRibuan(nextTotal)
+    }));
+  };
+
   const saveEditTx = (tx) => {
+    const cleanedItems = editTxForm.items.filter(i => Number(i.qty || 0) > 0);
+    if (cleanedItems.length === 0) {
+      if (window.confirm('Semua qty barang menjadi 0. Hapus transaksi ini & kembalikan semua stok?')) {
+        actions.deleteTransaction(tx.id, true);
+        setEditingTxId(null);
+      }
+      return;
+    }
+
+    const nextSubtotal = cleanedItems.reduce((s, i) => s + Number(i.price || 0) * Number(i.qty || 0), 0);
+    const nextDiscount = parseRibuan(editTxForm.discount);
+    const nextTotal = parseRibuan(editTxForm.total);
+
     const updatedTx = {
       ...tx,
-      paymentMethod: editTxForm.paymentMethod,
-      discount: parseRibuan(editTxForm.discount),
+      items: cleanedItems,
+      summary: cleanedItems.map(i => `${i.name} (${i.qty}x)`).join(', '),
+      subtotal: nextSubtotal,
+      discount: nextDiscount,
+      total: nextTotal,
       gift: editTxForm.gift.trim() || '-',
-      total: parseRibuan(editTxForm.total)
+      paymentMethod: editTxForm.paymentMethod,
+      couponCount: Math.max(0, parseInt(String(editTxForm.couponCount || '0'), 10) || 0),
+      customerName: editTxForm.customerName.trim(),
+      customerPhone: editTxForm.customerPhone.trim()
     };
+
     actions.updateTransaction(updatedTx);
     setEditingTxId(null);
   };
 
   const handleDeleteTx = (tx) => {
-    if (!window.confirm(`Hapus transaksi ${tx.id} dan kembalikan stok barangnya?`)) return;
+    if (!window.confirm(`Hapus transaksi ${tx.id}? Stok barang, pendapatan, dan kupon akan otomatis kembali seperti awal.`)) {
+      return;
+    }
     actions.deleteTransaction(tx.id, true);
   };
 
@@ -72,7 +124,7 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
               type="text"
               value={keyword}
               onChange={e => setKeyword(e.target.value)}
-              placeholder="Cari ID nota, barang, atau hadiah..."
+              placeholder="Cari ID nota, barang, peserta kupon, atau hadiah..."
               className="input-3d w-full pl-9 pr-3 py-2 text-xs"
             />
           </div>
@@ -117,8 +169,8 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
             <thead className="bg-gradient-to-r from-slate-900 to-slate-800 text-white">
               <tr>
                 <th className="p-3">Waktu (WITA)</th>
-                <th className="p-3">Detail Barang</th>
-                <th className="p-3">Promo / Hadiah</th>
+                <th className="p-3">Detail Barang & Qty</th>
+                <th className="p-3">Promo / Kupon</th>
                 <th className="p-3 text-right">Total</th>
                 <th className="p-3 text-center">Struk & Aksi</th>
               </tr>
@@ -139,25 +191,41 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
                       </td>
 
                       <td className="p-3">
-                        <p className="text-slate-800 font-semibold">{tx.summary}</p>
                         {isEditing ? (
-                          <select
-                            value={editTxForm.paymentMethod}
-                            onChange={e => setEditTxForm({ ...editTxForm, paymentMethod: e.target.value })}
-                            className="input-3d mt-1 px-2 py-1 text-[11px] bg-white font-bold"
-                          >
-                            <option value="Tunai">Tunai</option>
-                            <option value="QRIS">QRIS</option>
-                            <option value="Transfer">Transfer</option>
-                          </select>
+                          <div className="space-y-1.5 min-w-[170px]">
+                            {editTxForm.items.map((item, idx) => (
+                              <div key={item.id || idx} className="flex items-center justify-between gap-2 bg-slate-100 px-2 py-1 rounded-lg">
+                                <span className="font-semibold text-[11px] truncate">{item.name}</span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  value={item.qty}
+                                  onChange={e => handleEditItemQty(idx, e.target.value)}
+                                  className="input-3d w-14 px-1.5 py-0.5 text-center font-extrabold text-xs"
+                                />
+                              </div>
+                            ))}
+                            <select
+                              value={editTxForm.paymentMethod}
+                              onChange={e => setEditTxForm({ ...editTxForm, paymentMethod: e.target.value })}
+                              className="input-3d w-full px-2 py-1 text-[11px] bg-white font-bold"
+                            >
+                              <option value="Tunai">Tunai</option>
+                              <option value="QRIS">QRIS</option>
+                              <option value="Transfer">Transfer</option>
+                            </select>
+                          </div>
                         ) : (
-                          <span className="text-[11px] text-slate-400 font-medium">{tx.paymentMethod}</span>
+                          <>
+                            <p className="text-slate-800 font-semibold">{tx.summary}</p>
+                            <span className="text-[11px] text-slate-400 font-medium">{tx.paymentMethod}</span>
+                          </>
                         )}
                       </td>
 
                       <td className="p-3">
                         {isEditing ? (
-                          <div className="space-y-1 min-w-[120px]">
+                          <div className="space-y-1 min-w-[140px]">
                             <input
                               type="text"
                               value={editTxForm.discount}
@@ -172,11 +240,21 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
                               placeholder="Hadiah"
                               className="input-3d w-full px-2 py-1 text-[11px]"
                             />
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] font-bold text-slate-500">Kupon:</span>
+                              <input
+                                type="number"
+                                min="0"
+                                value={editTxForm.couponCount}
+                                onChange={e => setEditTxForm({ ...editTxForm, couponCount: e.target.value })}
+                                className="input-3d w-14 px-1.5 py-0.5 text-center font-bold text-[11px]"
+                              />
+                            </div>
                           </div>
                         ) : (
-                          <>
+                          <div className="flex flex-wrap gap-1">
                             {tx.discount > 0 && (
-                              <span className="inline-block bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-md text-[10px] font-bold mr-1">
+                              <span className="inline-block bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-md text-[10px] font-bold">
                                 Disc -{formatRupiah(tx.discount)}
                               </span>
                             )}
@@ -185,8 +263,13 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
                                 Hadiah: {tx.gift}
                               </span>
                             )}
-                            {tx.discount <= 0 && (!tx.gift || tx.gift === '-') && '-'}
-                          </>
+                            {Number(tx.couponCount || 0) > 0 && (
+                              <span className="inline-flex items-center gap-0.5 bg-orange-100 text-orange-800 px-2 py-0.5 rounded-md text-[10px] font-bold">
+                                <Ticket className="w-3 h-3" /> {tx.couponCount} Kupon
+                              </span>
+                            )}
+                            {tx.discount <= 0 && (!tx.gift || tx.gift === '-') && Number(tx.couponCount || 0) <= 0 && '-'}
+                          </div>
                         )}
                       </td>
 
@@ -210,7 +293,7 @@ export default function DataView({ transactions, settings, actions, isAdmin }) {
                               <button
                                 onClick={() => saveEditTx(tx)}
                                 className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-700"
-                                title="Simpan"
+                                title="Simpan & Update Stok/Pendapatan"
                               >
                                 <Check className="w-3.5 h-3.5" />
                               </button>

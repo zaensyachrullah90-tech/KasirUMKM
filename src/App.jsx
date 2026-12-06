@@ -14,17 +14,46 @@ export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
 
   const isSyncingRef = useRef(false);
+  const mutationLockUntilRef = useRef(0);
+  const channelRef = useRef(null);
 
-  const backgroundSync = useCallback(async (currentSettings = settings, currentQueue = syncQueue) => {
-    if (!currentSettings.gasUrl || isSyncingRef.current) return;
+  const lockMutation = (ms = 4500) => {
+    mutationLockUntilRef.current = Date.now() + ms;
+  };
+
+  const broadcastLocalUpdate = useCallback(() => {
+    if (channelRef.current) {
+      channelRef.current.postMessage({ type: 'SYNC_CACHE', ts: Date.now() });
+    }
+  }, []);
+
+  // Sinkronisasi instan antar-tab di perangkat yang sama
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('umkm_pos_realtime_channel');
+      channelRef.current = ch;
+      ch.onmessage = () => {
+        const fresh = loadCache();
+        setProducts(fresh.products);
+        setTransactions(fresh.transactions);
+        setSettings(fresh.settings);
+      };
+      return () => ch.close();
+    }
+  }, []);
+
+  const backgroundSync = useCallback(async (force = false) => {
+    if (!settings.gasUrl || isSyncingRef.current) return;
+    if (!force && Date.now() < mutationLockUntilRef.current) return;
+
     isSyncingRef.current = true;
     setSyncing(true);
 
     try {
-      // 1. Kirim antrean offline tertunda terlebih dahulu
+      const currentQueue = JSON.parse(localStorage.getItem('umkm_pos_sync_queue') || '[]');
       const remainingQueue = [];
       for (const item of currentQueue) {
-        const ok = await pushToGas(currentSettings.gasUrl, item);
+        const ok = await pushToGas(settings.gasUrl, item);
         if (!ok) remainingQueue.push(item);
       }
       if (remainingQueue.length !== currentQueue.length) {
@@ -32,11 +61,14 @@ export default function App() {
         saveCache('QUEUE', remainingQueue);
       }
 
-      // 2. Tarik state terbaru dari 1 database pusat (otomatis mendeteksi ssId pusat)
-      const remote = await pullFromGas(currentSettings.gasUrl, currentSettings.spreadsheetId);
+      if (!force && Date.now() < mutationLockUntilRef.current) return;
+
+      const remote = await pullFromGas(settings.gasUrl, settings.spreadsheetId);
       if (remote && remote.status === 'success' && remote.data) {
-        const centralSsId = remote.ssId || currentSettings.spreadsheetId;
-        const centralSsUrl = remote.spreadsheetUrl || currentSettings.spreadsheetUrl;
+        if (!force && Date.now() < mutationLockUntilRef.current) return;
+
+        const centralSsId = remote.ssId || settings.spreadsheetId;
+        const centralSsUrl = remote.spreadsheetUrl || settings.spreadsheetUrl;
 
         if (Array.isArray(remote.data.products) && remainingQueue.length === 0) {
           setProducts(remote.data.products);
@@ -48,9 +80,9 @@ export default function App() {
         }
 
         const mergedSettings = {
-          ...currentSettings,
+          ...settings,
           ...(remote.data.settings || {}),
-          gasUrl: currentSettings.gasUrl,
+          gasUrl: settings.gasUrl,
           spreadsheetId: centralSsId,
           spreadsheetUrl: centralSsUrl
         };
@@ -61,19 +93,19 @@ export default function App() {
       isSyncingRef.current = false;
       setSyncing(false);
     }
-  }, [settings, syncQueue]);
+  }, [settings]);
 
-  // Auto-sync saat pertama dibuka, saat pindah tab, saat online/fokus, dan setiap 8 detik di latar belakang
+  // Real-time polling setiap 3 detik di latar belakang tanpa loading
   useEffect(() => {
-    backgroundSync();
+    backgroundSync(true);
 
     const intervalId = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        backgroundSync();
+        backgroundSync(false);
       }
-    }, 8000);
+    }, 3000);
 
-    const onFocusOrOnline = () => backgroundSync();
+    const onFocusOrOnline = () => backgroundSync(false);
     window.addEventListener('online', onFocusOrOnline);
     window.addEventListener('focus', onFocusOrOnline);
 
@@ -84,9 +116,9 @@ export default function App() {
     };
   }, [backgroundSync]);
 
-  const enqueueOrPush = useCallback(async (payload, currentSettings = settings) => {
-    if (!currentSettings.gasUrl) return false;
-    const ok = await pushToGas(currentSettings.gasUrl, payload);
+  const enqueueOrPush = useCallback(async (payload, targetSettings = settings) => {
+    if (!targetSettings.gasUrl) return false;
+    const ok = await pushToGas(targetSettings.gasUrl, payload);
     if (!ok) {
       setSyncQueue(prev => {
         const next = [...prev, payload];
@@ -98,7 +130,9 @@ export default function App() {
   }, [settings]);
 
   const actions = useMemo(() => ({
+    // Tambah transaksi + kurangi stok otomatis
     addTransaction: async (tx) => {
+      lockMutation();
       const updatedTx = [tx, ...transactions];
       setTransactions(updatedTx);
       saveCache('TRANSACTIONS', updatedTx);
@@ -108,49 +142,89 @@ export default function App() {
         qtySoldMap[i.id] = (qtySoldMap[i.id] || 0) + Number(i.qty || 0);
       });
 
-      const updatedProducts = products.map(p => {
-        if (qtySoldMap[p.id]) {
-          return { ...p, stock: Math.max(0, Number(p.stock ?? 0) - qtySoldMap[p.id]) };
-        }
-        return p;
-      });
+      const updatedProducts = products.map(p =>
+        qtySoldMap[p.id] ? { ...p, stock: Math.max(0, Number(p.stock ?? 0) - qtySoldMap[p.id]) } : p
+      );
       setProducts(updatedProducts);
       saveCache('PRODUCTS', updatedProducts);
+      broadcastLocalUpdate();
 
       await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'addTransaction', data: tx });
     },
 
+    // Admin Edit Transaksi -> Hitung selisih qty & kembalikan/sesuaikan stok + pendapatan otomatis
     updateTransaction: async (updatedTx) => {
+      lockMutation();
+      const oldTx = transactions.find(t => t.id === updatedTx.id);
       const nextTxs = transactions.map(t => (t.id === updatedTx.id ? updatedTx : t));
       setTransactions(nextTxs);
       saveCache('TRANSACTIONS', nextTxs);
-      await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'syncTransactions', data: nextTxs });
+
+      let nextProds = products;
+      if (oldTx && Array.isArray(oldTx.items) && Array.isArray(updatedTx.items)) {
+        const oldQtyMap = {};
+        oldTx.items.forEach(i => {
+          oldQtyMap[i.id] = (oldQtyMap[i.id] || 0) + Number(i.qty || 0);
+        });
+
+        const newQtyMap = {};
+        updatedTx.items.forEach(i => {
+          newQtyMap[i.id] = (newQtyMap[i.id] || 0) + Number(i.qty || 0);
+        });
+
+        const allIds = new Set([...Object.keys(oldQtyMap), ...Object.keys(newQtyMap)]);
+        nextProds = products.map(p => {
+          if (!allIds.has(p.id)) return p;
+          const deltaRestore = (oldQtyMap[p.id] || 0) - (newQtyMap[p.id] || 0);
+          return { ...p, stock: Math.max(0, Number(p.stock ?? 0) + deltaRestore) };
+        });
+
+        setProducts(nextProds);
+        saveCache('PRODUCTS', nextProds);
+      }
+
+      broadcastLocalUpdate();
+      await enqueueOrPush({
+        ssId: settings.spreadsheetId,
+        action: 'syncTransactionsAndProducts',
+        data: { transactions: nextTxs, products: nextProds }
+      });
     },
 
+    // Admin Hapus Transaksi -> Stok barang, pendapatan, terjual, & kupon kembali seperti awal
     deleteTransaction: async (txId, restoreStock = true) => {
+      lockMutation();
       const target = transactions.find(t => t.id === txId);
       const nextTxs = transactions.filter(t => t.id !== txId);
       setTransactions(nextTxs);
       saveCache('TRANSACTIONS', nextTxs);
-      await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'syncTransactions', data: nextTxs });
 
+      let nextProds = products;
       if (restoreStock && target && Array.isArray(target.items)) {
         const restoreMap = {};
         target.items.forEach(i => {
           restoreMap[i.id] = (restoreMap[i.id] || 0) + Number(i.qty || 0);
         });
-        const nextProds = products.map(p =>
+        nextProds = products.map(p =>
           restoreMap[p.id] ? { ...p, stock: Number(p.stock ?? 0) + restoreMap[p.id] } : p
         );
         setProducts(nextProds);
         saveCache('PRODUCTS', nextProds);
-        await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'syncProducts', data: nextProds });
       }
+
+      broadcastLocalUpdate();
+      await enqueueOrPush({
+        ssId: settings.spreadsheetId,
+        action: 'syncTransactionsAndProducts',
+        data: { transactions: nextTxs, products: nextProds }
+      });
     },
 
     saveProducts: async (updatedProducts) => {
+      lockMutation();
       setProducts(updatedProducts);
       saveCache('PRODUCTS', updatedProducts);
+      broadcastLocalUpdate();
       await enqueueOrPush({
         ssId: settings.spreadsheetId,
         action: 'syncProducts',
@@ -159,8 +233,10 @@ export default function App() {
     },
 
     saveSettings: async (updatedSettings) => {
+      lockMutation();
       setSettings(updatedSettings);
       saveCache('SETTINGS', updatedSettings);
+      broadcastLocalUpdate();
       await enqueueOrPush(
         {
           ssId: updatedSettings.spreadsheetId,
@@ -172,6 +248,7 @@ export default function App() {
     },
 
     connectSpreadsheet: async (newSettings) => {
+      lockMutation();
       setSyncing(true);
       setSettings(newSettings);
       saveCache('SETTINGS', newSettings);
@@ -201,6 +278,7 @@ export default function App() {
         saveCache('PRODUCTS', newProds);
         saveCache('TRANSACTIONS', newTxs);
         saveCache('SETTINGS', mergedSet);
+        broadcastLocalUpdate();
         setSyncing(false);
         return true;
       }
@@ -209,6 +287,7 @@ export default function App() {
     },
 
     pushFullDatabase: async () => {
+      lockMutation();
       setSyncing(true);
       await enqueueOrPush({
         ssId: settings.spreadsheetId,
@@ -219,6 +298,7 @@ export default function App() {
     },
 
     restoreBackup: async (backupData) => {
+      lockMutation();
       setSyncing(true);
       const nextProds = backupData.products || [];
       const nextTxs = backupData.transactions || [];
@@ -239,6 +319,7 @@ export default function App() {
       saveCache('PRODUCTS', nextProds);
       saveCache('TRANSACTIONS', nextTxs);
       saveCache('SETTINGS', nextSettings);
+      broadcastLocalUpdate();
 
       await enqueueOrPush({
         ssId: nextSettings.spreadsheetId,
@@ -248,20 +329,39 @@ export default function App() {
       setSyncing(false);
     },
 
-    clearTransactions: async () => {
+    // Reset semua transaksi & kembalikan seluruh stok barang seperti awal
+    clearTransactions: async (restoreAllStock = true) => {
+      lockMutation();
+      let nextProds = products;
+      if (restoreAllStock && transactions.length > 0) {
+        const restoreMap = {};
+        transactions.forEach(tx => {
+          (tx.items || []).forEach(i => {
+            restoreMap[i.id] = (restoreMap[i.id] || 0) + Number(i.qty || 0);
+          });
+        });
+        nextProds = products.map(p =>
+          restoreMap[p.id] ? { ...p, stock: Number(p.stock ?? 0) + restoreMap[p.id] } : p
+        );
+        setProducts(nextProds);
+        saveCache('PRODUCTS', nextProds);
+      }
+
       setTransactions([]);
       saveCache('TRANSACTIONS', []);
+      broadcastLocalUpdate();
+
       await enqueueOrPush({
         ssId: settings.spreadsheetId,
-        action: 'syncTransactions',
-        data: []
+        action: 'syncTransactionsAndProducts',
+        data: { transactions: [], products: nextProds }
       });
     }
-  }), [transactions, products, settings, enqueueOrPush]);
+  }), [transactions, products, settings, enqueueOrPush, broadcastLocalUpdate]);
 
   const handleSwitchTab = (tabId) => {
     setActiveTab(tabId);
-    backgroundSync();
+    backgroundSync(false);
   };
 
   const activeMenu = MENU_ITEMS.find(m => m.id === activeTab) || MENU_ITEMS[0];
@@ -273,10 +373,10 @@ export default function App() {
         <div className="max-w-6xl mx-auto px-4 py-2.5 flex items-center justify-between">
           <div>
             <h1 className="font-extrabold text-sm sm:text-base tracking-tight">{settings.storeName}</h1>
-            <p className="text-[10px] text-emerald-400 font-semibold">POS UMKM 3D • Waktu WITA</p>
+            <p className="text-[10px] text-emerald-400 font-semibold">POS UMKM 3D • Real-Time WITA</p>
           </div>
 
-          <nav className="hidden md:flex items-center gap-1.5">
+          <nav className="hidden md:flex items-center gap-1">
             {MENU_ITEMS.map(item => {
               const Icon = item.icon;
               const isSettingsLocked = item.id === 'settings' && !isAdmin;
@@ -284,7 +384,7 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => handleSwitchTab(item.id)}
-                  className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all border-b-2 ${
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border-b-2 ${
                     activeTab === item.id
                       ? 'bg-gradient-to-b from-emerald-500 to-emerald-600 text-white border-emerald-800 shadow-md -translate-y-0.5'
                       : 'text-slate-300 border-transparent hover:bg-slate-800/80'
@@ -299,9 +399,9 @@ export default function App() {
           </nav>
 
           <button
-            onClick={() => backgroundSync()}
+            onClick={() => backgroundSync(true)}
             className="flex items-center gap-1.5 text-[11px] font-bold bg-slate-800 hover:bg-slate-700 border border-slate-700 border-b-2 px-3 py-1.5 rounded-xl active:translate-y-0.5 transition"
-            title="Sinkronkan dengan Database Pusat"
+            title="Sinkronisasi Real-Time Pusat"
           >
             {syncing ? (
               <RefreshCw className="w-3.5 h-3.5 text-amber-400 animate-spin" />
@@ -311,7 +411,7 @@ export default function App() {
               <CloudOff className="w-3.5 h-3.5 text-slate-400" />
             )}
             <span className="hidden sm:inline">
-              {syncing ? 'Sinkron...' : syncQueue.length > 0 ? `Antrean (${syncQueue.length})` : settings.spreadsheetId ? 'Terhubung Pusat' : 'Menunggu Pusat'}
+              {syncing ? 'Sync...' : syncQueue.length > 0 ? `Antrean (${syncQueue.length})` : settings.spreadsheetId ? 'Live Pusat' : 'Menunggu Pusat'}
             </span>
           </button>
         </div>
@@ -331,7 +431,7 @@ export default function App() {
 
       <nav
         style={{ gridTemplateColumns: `repeat(${MENU_ITEMS.length}, minmax(0, 1fr))` }}
-        className="md:hidden fixed bottom-2 inset-x-2 bg-white/95 backdrop-blur-md border border-white border-b-4 border-b-slate-300 rounded-2xl shadow-2xl z-30 grid h-16 px-1"
+        className="md:hidden fixed bottom-2 inset-x-1.5 bg-white/95 backdrop-blur-md border border-white border-b-4 border-b-slate-300 rounded-2xl shadow-2xl z-30 grid h-16 px-0.5"
       >
         {MENU_ITEMS.map(item => {
           const Icon = item.icon;
@@ -341,7 +441,7 @@ export default function App() {
             <button
               key={item.id}
               onClick={() => handleSwitchTab(item.id)}
-              className={`flex flex-col items-center justify-center gap-1 my-1 mx-0.5 rounded-xl text-[10px] font-bold transition-all ${
+              className={`flex flex-col items-center justify-center gap-0.5 my-1 mx-0.5 rounded-xl text-[9px] font-bold transition-all ${
                 active
                   ? 'bg-gradient-to-b from-emerald-500 to-emerald-600 text-white shadow-md -translate-y-0.5 border-b-2 border-emerald-800'
                   : 'text-slate-500'

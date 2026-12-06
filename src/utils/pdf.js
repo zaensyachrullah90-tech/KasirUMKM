@@ -56,8 +56,59 @@ export function exportSalesReportPDF(transactions, settings, filterLabel) {
   doc.save(`Laporan_Penjualan_${date}.pdf`);
 }
 
+export function exportCouponReportPDF(couponTransactions, settings, filterLabel) {
+  const doc = new jsPDF('p', 'mm', 'a4');
+  const { date, time } = getWitaDateTime();
+
+  doc.setFontSize(15);
+  doc.setFont('helvetica', 'bold');
+  doc.text(`REKAP ${String(settings.couponName || 'KUPON UNDIAN').toUpperCase()}`, 14, 16);
+
+  doc.setFontSize(9);
+  doc.setFont('helvetica', 'normal');
+  doc.text(`${settings.storeName || ''} • ${settings.storeAddress || ''}`, 14, 21);
+  doc.text(`Filter: ${filterLabel} | Dicetak: ${date} ${time}`, 14, 26);
+
+  const totalKupon = couponTransactions.reduce((sum, t) => sum + Number(t.couponCount || 0), 0);
+
+  doc.setFillColor(254, 243, 199);
+  doc.rect(14, 30, 182, 13, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.text(`Total Nota Berkupon: ${couponTransactions.length}`, 18, 38);
+  doc.text(`Total Kupon Undian Keluar: ${totalKupon} Kupon`, 105, 38);
+
+  const rows = couponTransactions.map((t, idx) => [
+    idx + 1,
+    `${t.id}\n${t.date}`,
+    t.customerName || '(Belum diisi)',
+    t.customerPhone || '(Belum diisi)',
+    formatRupiah(t.total),
+    `${t.couponCount} Kupon`
+  ]);
+
+  autoTable(doc, {
+    startY: 47,
+    head: [['No', 'Nota & Tgl', 'Nama Peserta', 'No. Telepon', 'Total Belanja', 'Jumlah Kupon']],
+    body: rows,
+    theme: 'grid',
+    styles: { fontSize: 8.5, cellPadding: 2.5 },
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 30 },
+      2: { cellWidth: 44, fontStyle: 'bold' },
+      3: { cellWidth: 36 },
+      4: { cellWidth: 32, halign: 'right' },
+      5: { cellWidth: 30, halign: 'center', fontStyle: 'bold' }
+    }
+  });
+
+  doc.save(`Rekap_Kupon_Undian_${date}.pdf`);
+}
+
 export function exportReceiptPDF(tx, settings) {
-  const doc = new jsPDF({ unit: 'mm', format: [80, 145] });
+  const doc = new jsPDF({ unit: 'mm', format: [80, 160] });
   let y = 10;
 
   doc.setFontSize(11);
@@ -77,6 +128,10 @@ export function exportReceiptPDF(tx, settings) {
   y += 4;
   doc.text(`Tgl: ${tx.date} ${tx.time}`, 6, y);
   y += 4;
+  if (tx.customerName || tx.customerPhone) {
+    doc.text(`Plg: ${tx.customerName || '-'} (${tx.customerPhone || '-'})`, 6, y);
+    y += 4;
+  }
   doc.text('------------------------------------------', 40, y, { align: 'center' });
   y += 5;
 
@@ -111,6 +166,13 @@ export function exportReceiptPDF(tx, settings) {
   if (tx.gift && tx.gift !== '-') {
     doc.setFontSize(8);
     doc.text(`Hadiah Gratis: ${tx.gift}`, 6, y);
+    y += 4;
+  }
+
+  if (Number(tx.couponCount || 0) > 0) {
+    doc.setFontSize(8.5);
+    doc.setFont('helvetica', 'bold');
+    doc.text(`Dapat ${tx.couponCount} ${settings.couponName || 'Kupon Undian'}`, 6, y);
     y += 5;
   }
 

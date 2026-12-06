@@ -19,7 +19,11 @@ export const DEFAULT_SETTINGS = {
   discountMinSpend: 0,
   giftEnabled: false,
   giftMinSpend: 50000,
-  giftName: 'Bonus Spesial'
+  giftName: 'Bonus Spesial',
+  couponEnabled: false,
+  couponName: 'Kupon Undian',
+  couponMinSpend: 50000,
+  couponMode: 'multiple' // 'multiple' (kelipatan) | 'single' (1 per nota)
 };
 
 export function extractSpreadsheetId(input) {
@@ -101,14 +105,13 @@ export async function pushToGas(gasUrl, payload) {
   }
 }
 
-// Otomatis menarik database pusat meskipun device baru belum memiliki ssId lokal
 export async function pullFromGas(gasUrl, ssId = '') {
   if (!gasUrl) return null;
   try {
     const query = ssId
-      ? `?action=syncAll&ssId=${encodeURIComponent(ssId)}`
-      : `?action=syncAll`;
-    const res = await fetch(`${gasUrl}${query}`);
+      ? `?action=syncAll&ssId=${encodeURIComponent(ssId)}&_t=${Date.now()}`
+      : `?action=syncAll&_t=${Date.now()}`;
+    const res = await fetch(`${gasUrl}${query}`, { cache: 'no-store' });
     const json = await res.json();
     return json.status === 'success' ? json : null;
   } catch (e) {
