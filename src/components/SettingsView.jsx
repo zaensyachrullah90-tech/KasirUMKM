@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Database, Save, RefreshCw, Gift, Percent, Ticket,
   Lock, Unlock, Eye, EyeOff, ShieldCheck,
@@ -57,35 +57,26 @@ export default function SettingsView({
   const [showCode, setShowCode] = useState(false);
   const [authError, setAuthError] = useState('');
 
+  // Form dikunci penuh di state lokal selama Admin membuka halaman Pengaturan
   const [formSettings, setFormSettings] = useState(() => ({ ...settings }));
-  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const [connectingSheet, setConnectingSheet] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const fileInputRef = useRef(null);
 
-  // Hanya sinkronkan form dari server jika Admin belum melakukan perubahan apa pun
-  useEffect(() => {
-    if (!hasUnsavedChanges) {
-      setFormSettings({ ...settings });
-    }
-  }, [settings, hasUnsavedChanges]);
-
   const updateField = (patch) => {
-    setHasUnsavedChanges(true);
     setFormSettings(prev => ({ ...prev, ...patch }));
   };
 
   const showToast = (msg) => {
     setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(''), 4500);
+    setTimeout(() => setStatusMsg(''), 5000);
   };
 
   const handleUnlockAdmin = (e) => {
     e.preventDefault();
     if (adminInput.trim() === ADMIN_CODE) {
       setFormSettings({ ...settings });
-      setHasUnsavedChanges(false);
       setIsAdmin(true);
       setAdminInput('');
       setAuthError('');
@@ -148,7 +139,6 @@ export default function SettingsView({
     setSavingSettings(true);
     const ssId = extractSpreadsheetId(formSettings.spreadsheetUrl);
     const minSpendNum = Number(formSettings.couponMinSpend || 0) || 20000;
-    const stepSpendNum = Number(formSettings.couponStepSpend || 0) || minSpendNum;
 
     const normalized = {
       ...formSettings,
@@ -160,17 +150,18 @@ export default function SettingsView({
       giftMinSpend: Number(formSettings.giftMinSpend || 0),
       couponEnabled: isTrue(formSettings.couponEnabled),
       couponMinSpend: minSpendNum,
-      couponStepSpend: stepSpendNum,
-      couponPerMin: Math.max(1, Number(formSettings.couponPerMin || 1)),
       couponMode: formSettings.couponMode || 'multiple',
       couponName: (formSettings.couponName || 'Kupon Undian').trim()
     };
 
     setFormSettings(normalized);
-    await actions.saveSettings(normalized);
-    setHasUnsavedChanges(false);
+    const syncedToCloud = await actions.saveSettings(normalized);
     setSavingSettings(false);
-    showToast('Pengaturan tersimpan & langsung aktif real-time di semua device!');
+    showToast(
+      syncedToCloud
+        ? 'Pengaturan tersimpan di Spreadsheet Pusat & aktif di semua perangkat!'
+        : 'Tersimpan di perangkat ini (pastikan Code.gs sudah di-Deploy New Version agar sinkron ke semua HP).'
+    );
   };
 
   const handleSwitchSpreadsheet = async () => {
@@ -183,7 +174,10 @@ export default function SettingsView({
     const updated = { ...formSettings, spreadsheetId: ssId };
     setFormSettings(updated);
     const ok = await actions.connectSpreadsheet(updated);
-    setHasUnsavedChanges(false);
+    if (ok) {
+      const fresh = JSON.parse(localStorage.getItem('umkm_pos_settings') || '{}');
+      setFormSettings(prev => ({ ...prev, ...fresh }));
+    }
     setConnectingSheet(false);
     showToast(ok ? 'Database pusat terhubung untuk semua device!' : 'Gagal terhubung. Cek izin akses Spreadsheet.');
   };
@@ -225,7 +219,6 @@ export default function SettingsView({
         if (parsed.settings) {
           setFormSettings(prev => ({ ...prev, ...parsed.settings }));
         }
-        setHasUnsavedChanges(false);
         showToast('Database berhasil dipulihkan ke semua device!');
       } catch (err) {
         showToast('Gagal membaca file backup JSON.');
@@ -250,9 +243,6 @@ export default function SettingsView({
 
   const rawMin = Number(formSettings.couponMinSpend || 0);
   const simMin = rawMin > 0 ? rawMin : 20000;
-  const rawStep = Number(formSettings.couponStepSpend || 0);
-  const simStep = rawStep > 0 ? rawStep : simMin;
-  const simPer = Math.max(1, Number(formSettings.couponPerMin || 1));
   const isCouponActive = isTrue(formSettings.couponEnabled);
   const isMultiple = (formSettings.couponMode || 'multiple') === 'multiple';
 
@@ -261,16 +251,10 @@ export default function SettingsView({
       <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-bold">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>
-            Mode Admin Aktif
-            {hasUnsavedChanges ? ' • Ada Perubahan Belum Disimpan' : ' (1 Database Pusat)'}
-          </span>
+          <span>Mode Admin Aktif (1 Database Pusat)</span>
         </div>
         <button
-          onClick={() => {
-            setHasUnsavedChanges(false);
-            setIsAdmin(false);
-          }}
+          onClick={() => setIsAdmin(false)}
           className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 border-b-2 border-rose-800 active:translate-y-0.5"
         >
           <Lock className="w-3.5 h-3.5" /> Kunci Admin
@@ -434,13 +418,16 @@ export default function SettingsView({
           </div>
         </div>
 
-        {/* Kartu Pengaturan Kupon Undian */}
+        {/* Kartu Pengaturan Kupon Undian (Minimal Belanja + Otomatis Kelipatannya) */}
         <div className={`card-3d p-4 space-y-3 text-xs ${isCouponActive ? 'border-amber-400 bg-amber-50/20' : 'border-amber-200'}`}>
-          <div className="flex items-center justify-between">
+          <div
+            onClick={() => updateField({ couponEnabled: !isCouponActive })}
+            className="flex items-center justify-between cursor-pointer select-none"
+          >
             <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
               <Ticket className="w-4 h-4 text-orange-500" /> Kupon Undian
             </h3>
-            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+            <div className="flex items-center gap-1.5">
               <span
                 className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
                   isCouponActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
@@ -451,69 +438,33 @@ export default function SettingsView({
               <input
                 type="checkbox"
                 checked={isCouponActive}
-                onChange={e => updateField({ couponEnabled: e.target.checked })}
-                className="w-4 h-4 accent-amber-600 cursor-pointer"
+                onChange={() => {}}
+                className="w-4 h-4 accent-amber-600 cursor-pointer pointer-events-none"
               />
-            </label>
+            </div>
           </div>
 
           <div className="space-y-2.5">
             <div>
-              <label className="block font-bold text-slate-600 mb-1">
-                Minimal Belanja (Dapat Kupon Pertama)
-              </label>
+              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja</label>
               <RupiahInput
                 value={formSettings.couponMinSpend}
                 placeholder="20.000"
-                onChange={val => {
-                  const prevMin = Number(formSettings.couponMinSpend || 0);
-                  const prevStep = Number(formSettings.couponStepSpend || 0);
-                  const nextNum = Number(val || 0);
-                  const syncStep = prevStep === 0 || prevStep === prevMin ? nextNum : prevStep;
-                  updateField({
-                    couponMinSpend: val,
-                    couponStepSpend: syncStep
-                  });
-                }}
+                onChange={val => updateField({ couponMinSpend: val })}
               />
             </div>
 
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="block font-bold text-slate-600 mb-1">Dapat</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={formSettings.couponPerMin || 1}
-                  onChange={e => updateField({ couponPerMin: Math.max(1, parseInt(e.target.value || '1', 10)) })}
-                  className="input-3d w-full px-2.5 py-2 text-center font-extrabold text-slate-900"
-                />
-              </div>
-              <div className="col-span-2">
-                <label className="block font-bold text-slate-600 mb-1">Aturan Kelipatan</label>
-                <select
-                  value={formSettings.couponMode || 'multiple'}
-                  onChange={e => updateField({ couponMode: e.target.value })}
-                  className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
-                >
-                  <option value="multiple">Berlaku Kelipatan</option>
-                  <option value="single">1x per Nota (Tidak Kelipatan)</option>
-                </select>
-              </div>
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Aturan Hitung Kupon</label>
+              <select
+                value={formSettings.couponMode || 'multiple'}
+                onChange={e => updateField({ couponMode: e.target.value })}
+                className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
+              >
+                <option value="multiple">Berlaku Kelipatan (1 Kupon / Kelipatan)</option>
+                <option value="single">1 Kupon per Transaksi (Tidak Kelipatan)</option>
+              </select>
             </div>
-
-            {isMultiple && (
-              <div>
-                <label className="block font-bold text-slate-600 mb-1">
-                  Setiap Kelipatan Belanja (+{simPer} Kupon)
-                </label>
-                <RupiahInput
-                  value={formSettings.couponStepSpend}
-                  placeholder="20.000"
-                  onChange={val => updateField({ couponStepSpend: val })}
-                />
-              </div>
-            )}
 
             <div>
               <label className="block font-bold text-slate-600 mb-1">Label Nama Kupon</label>
@@ -530,13 +481,13 @@ export default function SettingsView({
               <p className="font-extrabold">Simulasi Hitungan:</p>
               {isMultiple ? (
                 <p className="leading-relaxed">
-                  Belanja <b>{formatRupiah(simMin)}</b> = <b>{simPer} kupon</b> •{' '}
-                  <b>{formatRupiah(simMin + simStep)}</b> = <b>{simPer * 2} kupon</b> •{' '}
-                  <b>{formatRupiah(simMin + simStep * 2)}</b> = <b>{simPer * 3} kupon</b>, dst.
+                  Belanja <b>{formatRupiah(simMin)}</b> = <b>1 kupon</b> •{' '}
+                  <b>{formatRupiah(simMin * 2)}</b> = <b>2 kupon</b> •{' '}
+                  <b>{formatRupiah(simMin * 3)}</b> = <b>3 kupon</b>, dst.
                 </p>
               ) : (
                 <p>
-                  Belanja minimal <b>{formatRupiah(simMin)}</b> = <b>{simPer} kupon</b> per transaksi.
+                  Belanja minimal <b>{formatRupiah(simMin)}</b> = <b>1 kupon</b> per transaksi.
                 </p>
               )}
             </div>

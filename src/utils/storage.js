@@ -23,9 +23,7 @@ export const DEFAULT_SETTINGS = {
   couponEnabled: false,
   couponName: 'Kupon Undian',
   couponMinSpend: 20000,
-  couponStepSpend: 20000,
-  couponPerMin: 1,
-  couponMode: 'multiple'
+  couponMode: 'multiple' // 'multiple' (berlaku kelipatan) | 'single' (1 kupon per nota)
 };
 
 export function isTrue(val) {
@@ -37,10 +35,6 @@ export function calculateCoupons(totalAmount, settings = {}) {
   const total = Number(totalAmount || 0);
   const rawMin = Number(settings.couponMinSpend || 0);
   const minSpend = rawMin > 0 ? rawMin : 20000;
-  const rawPerMin = Number(settings.couponPerMin || 0);
-  const perMin = rawPerMin > 0 ? rawPerMin : 1;
-  const rawStep = Number(settings.couponStepSpend || 0);
-  const stepSpend = rawStep > 0 ? rawStep : minSpend;
   const mode = settings.couponMode || 'multiple';
 
   if (!enabled || total <= 0) {
@@ -52,12 +46,11 @@ export function calculateCoupons(totalAmount, settings = {}) {
   }
 
   if (mode === 'single') {
-    return { count: perMin, remainingNext: 0 };
+    return { count: 1, remainingNext: 0 };
   }
 
-  const extraSteps = Math.floor((total - minSpend) / stepSpend);
-  const count = perMin + extraSteps * perMin;
-  const nextThreshold = minSpend + (extraSteps + 1) * stepSpend;
+  const count = Math.floor(total / minSpend);
+  const nextThreshold = (count + 1) * minSpend;
   const remainingNext = Math.max(0, nextThreshold - total);
 
   return { count, remainingNext };

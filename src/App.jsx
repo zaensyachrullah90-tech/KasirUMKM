@@ -22,7 +22,7 @@ export default function App() {
     latestStateRef.current = { products, transactions, settings, isAdmin };
   }, [products, transactions, settings, isAdmin]);
 
-  const lockMutation = (ms = 5000) => {
+  const lockMutation = (ms = 6000) => {
     mutationLockUntilRef.current = Date.now() + ms;
   };
 
@@ -75,7 +75,6 @@ export default function App() {
         const centralSsId = remote.ssId || current.settings.spreadsheetId;
         const centralSsUrl = remote.spreadsheetUrl || current.settings.spreadsheetUrl;
 
-        // Hanya perbarui state jika data server benar-benar berbeda dari lokal (mencegah reset input)
         if (Array.isArray(remote.data.products) && remainingQueue.length === 0) {
           if (JSON.stringify(remote.data.products) !== JSON.stringify(latestStateRef.current.products)) {
             setProducts(remote.data.products);
@@ -90,17 +89,20 @@ export default function App() {
           }
         }
 
-        const mergedSettings = {
-          ...latestStateRef.current.settings,
-          ...(remote.data.settings || {}),
-          gasUrl: latestStateRef.current.settings.gasUrl,
-          spreadsheetId: centralSsId,
-          spreadsheetUrl: centralSsUrl
-        };
+        // Jangan menimpa settings lokal ketika Mode Admin sedang terbuka
+        if (!latestStateRef.current.isAdmin && remainingQueue.length === 0) {
+          const mergedSettings = {
+            ...latestStateRef.current.settings,
+            ...(remote.data.settings || {}),
+            gasUrl: latestStateRef.current.settings.gasUrl,
+            spreadsheetId: centralSsId,
+            spreadsheetUrl: centralSsUrl
+          };
 
-        if (JSON.stringify(mergedSettings) !== JSON.stringify(latestStateRef.current.settings)) {
-          setSettings(mergedSettings);
-          saveCache('SETTINGS', mergedSettings);
+          if (JSON.stringify(mergedSettings) !== JSON.stringify(latestStateRef.current.settings)) {
+            setSettings(mergedSettings);
+            saveCache('SETTINGS', mergedSettings);
+          }
         }
       }
     } finally {
@@ -161,7 +163,7 @@ export default function App() {
       saveCache('PRODUCTS', updatedProducts);
       broadcastLocalUpdate();
 
-      await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'addTransaction', data: tx });
+      return await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'addTransaction', data: tx });
     },
 
     updateTransaction: async (updatedTx) => {
@@ -195,7 +197,7 @@ export default function App() {
       }
 
       broadcastLocalUpdate();
-      await enqueueOrPush({
+      return await enqueueOrPush({
         ssId: settings.spreadsheetId,
         action: 'syncTransactionsAndProducts',
         data: { transactions: nextTxs, products: nextProds }
@@ -223,7 +225,7 @@ export default function App() {
       }
 
       broadcastLocalUpdate();
-      await enqueueOrPush({
+      return await enqueueOrPush({
         ssId: settings.spreadsheetId,
         action: 'syncTransactionsAndProducts',
         data: { transactions: nextTxs, products: nextProds }
@@ -235,7 +237,7 @@ export default function App() {
       setProducts(updatedProducts);
       saveCache('PRODUCTS', updatedProducts);
       broadcastLocalUpdate();
-      await enqueueOrPush({
+      return await enqueueOrPush({
         ssId: settings.spreadsheetId,
         action: 'syncProducts',
         data: updatedProducts
@@ -243,11 +245,11 @@ export default function App() {
     },
 
     saveSettings: async (updatedSettings) => {
-      lockMutation(7000);
+      lockMutation(10000);
       setSettings(updatedSettings);
       saveCache('SETTINGS', updatedSettings);
       broadcastLocalUpdate();
-      await enqueueOrPush(
+      return await enqueueOrPush(
         {
           ssId: updatedSettings.spreadsheetId,
           action: 'saveSettings',
@@ -258,7 +260,7 @@ export default function App() {
     },
 
     connectSpreadsheet: async (newSettings) => {
-      lockMutation(7000);
+      lockMutation(10000);
       setSyncing(true);
       setSettings(newSettings);
       saveCache('SETTINGS', newSettings);
@@ -297,7 +299,7 @@ export default function App() {
     },
 
     pushFullDatabase: async () => {
-      lockMutation(7000);
+      lockMutation(10000);
       setSyncing(true);
       await enqueueOrPush({
         ssId: settings.spreadsheetId,
@@ -308,7 +310,7 @@ export default function App() {
     },
 
     restoreBackup: async (backupData) => {
-      lockMutation(7000);
+      lockMutation(10000);
       setSyncing(true);
       const nextProds = backupData.products || [];
       const nextTxs = backupData.transactions || [];
@@ -340,7 +342,7 @@ export default function App() {
     },
 
     clearTransactions: async (restoreAllStock = true) => {
-      lockMutation(7000);
+      lockMutation(10000);
       let nextProds = products;
       if (restoreAllStock && transactions.length > 0) {
         const restoreMap = {};
