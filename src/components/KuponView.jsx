@@ -2,92 +2,123 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   Ticket, Users, CheckCircle2, AlertCircle, Search,
   FileDown, Pencil, Check, X, Phone, User, Trash2,
-  Gift, Sparkles, Plus, Trophy, Split, RefreshCw
+  Sparkles, Gift, Plus, RotateCcw, History, Split
 } from 'lucide-react';
 import { formatRupiah, getWitaDateTime } from '../utils/storage';
 import { exportCouponReportPDF } from '../utils/pdf';
 
-const STORAGE_MANUAL_COUPONS = 'pos_manual_coupons_v1';
-const STORAGE_PRIZES = 'pos_raffle_prizes_v1';
-const STORAGE_WINNERS = 'pos_raffle_winners_v1';
+const PRIZES_KEY = 'umkm_pos_raffle_prizes_v1';
+const PRIZES_INITIAL_KEY = 'umkm_pos_raffle_prizes_initial_v1';
+const WINNERS_KEY = 'umkm_pos_raffle_winners_v1';
+const WINNERS_INITIAL_KEY = 'umkm_pos_raffle_winners_initial_v1';
+const ALLOCATIONS_KEY = 'umkm_pos_coupon_allocations_v1';
+const ALLOCATIONS_INITIAL_KEY = 'umkm_pos_coupon_allocations_initial_v1';
 
-export default function KuponView({ transactions, settings, actions, isAdmin }) {
+const DEFAULT_PRIZES = [
+  { id: 'HDH-1', name: 'Hadiah Utama', qty: 1, description: 'Hadiah utama undian' },
+  { id: 'HDH-2', name: 'Hadiah Hiburan', qty: 3, description: 'Paket bingkisan menarik' }
+];
+
+function readJson(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function KuponView({ transactions = [], settings = {}, actions, isAdmin = false }) {
   const today = getWitaDateTime().date;
+
+  // Filter & mode tampilan utama (kunci mati)
   const [keyword, setKeyword] = useState('');
   const [dateFilter, setDateFilter] = useState('all'); // 'all' | 'today' | 'month' | 'custom'
   const [startDate, setStartDate] = useState(today);
   const [endDate, setEndDate] = useState(today);
   const [statusFilter, setStatusFilter] = useState('ALL'); // 'ALL' | 'COMPLETE' | 'INCOMPLETE'
-  const [viewMode, setViewMode] = useState('nota'); // 'nota' | 'peserta' | 'undi'
+  const [viewMode, setViewMode] = useState('nota'); // 'nota' | 'peserta'
 
+  // Sub-menu: 'data' (Data Kupon & Peserta) | 'undi' (Khusus Admin)
+  const [subMenu, setSubMenu] = useState('data');
+
+  // Pastikan jika Admin dikunci saat berada di sub-menu 'undi', kembali ke 'data'
+  useEffect(() => {
+    if (!isAdmin && subMenu === 'undi') {
+      setSubMenu('data');
+    }
+  }, [isAdmin, subMenu]);
+
+  // Edit per nota (kunci mati)
   const [editingId, setEditingId] = useState(null);
-  const [editForm, setEditForm] = useState({
-    customerName: '',
-    customerPhone: '',
-    couponCount: 1,
-    couponSplits: [] // [{ name: '', phone: '', count: 1 }]
-  });
+  const [editForm, setEditForm] = useState({ customerName: '', customerPhone: '', couponCount: 1 });
 
-  // =========================================================================
-  // STATE TAMBAHAN: KUPON MANUAL & UNDIAN HADIAH (TERISOLASI & AMAN)
-  // =========================================================================
-  const [manualCoupons, setManualCoupons] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_MANUAL_COUPONS) || '[]');
-    } catch {
-      return [];
+  // Alokasi beberapa nama pada 1 transaksi berkupon banyak (map: txId -> [{ name, phone, count }])
+  const [allocations, setAllocations] = useState(() => {
+    const current = readJson(ALLOCATIONS_KEY, {});
+    if (!localStorage.getItem(ALLOCATIONS_INITIAL_KEY)) {
+      localStorage.setItem(ALLOCATIONS_INITIAL_KEY, JSON.stringify(current));
     }
+    return current;
   });
 
-  const [prizes, setPrizes] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_PRIZES) || '[]');
-    } catch {
-      return [];
-    }
-  });
+  const [allocatingTx, setAllocatingTx] = useState(null);
+  const [allocRows, setAllocRows] = useState([]);
 
-  const [winners, setWinners] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem(STORAGE_WINNERS) || '[]');
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_MANUAL_COUPONS, JSON.stringify(manualCoupons));
-  }, [manualCoupons]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_PRIZES, JSON.stringify(prizes));
-  }, [prizes]);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_WINNERS, JSON.stringify(winners));
-  }, [winners]);
-
-  // Form Kupon Manual
-  const [showManualModal, setShowManualModal] = useState(false);
+  // Kupon Manual (bisa ditambah langsung ke transaksi atau membuat nota kupon manual baru)
+  const [showManualForm, setShowManualForm] = useState(false);
   const [manualForm, setManualForm] = useState({
-    code: '',
+    targetTxId: '',
     customerName: '',
     customerPhone: '',
     couponCount: 1,
     note: ''
   });
 
-  // Form Hadiah & Animasi Undi (Khusus Admin)
-  const [prizeNameInput, setPrizeNameInput] = useState('');
-  const [prizeQtyInput, setPrizeQtyInput] = useState(1);
-  const [selectedPrizeId, setSelectedPrizeId] = useState('');
-  const [isRolling, setIsRolling] = useState(false);
-  const [rollingPreview, setRollingPreview] = useState(null);
-  const [excludePreviousWinners, setExcludePreviousWinners] = useState(true);
+  // CRUD Hadiah Undian (Khusus Admin)
+  const [prizes, setPrizes] = useState(() => {
+    const existing = localStorage.getItem(PRIZES_KEY);
+    const parsed = existing ? JSON.parse(existing) : DEFAULT_PRIZES;
+    if (!localStorage.getItem(PRIZES_INITIAL_KEY)) {
+      localStorage.setItem(PRIZES_INITIAL_KEY, JSON.stringify(parsed));
+    }
+    return parsed;
+  });
+  const [selectedPrizeId, setSelectedPrizeId] = useState(() => {
+    const list = readJson(PRIZES_KEY, DEFAULT_PRIZES);
+    return list[0]?.id || '';
+  });
+  const [prizeForm, setPrizeForm] = useState({ name: '', qty: 1, description: '' });
+  const [editingPrizeId, setEditingPrizeId] = useState(null);
+  const [editPrizeForm, setEditPrizeForm] = useState({ name: '', qty: 1, description: '' });
 
-  // =========================================================================
-  // LOGIKA ASLI TRANSAKSI KUPON (TIDAK DIUBAH)
-  // =========================================================================
+  // Riwayat Pemenang Undian & Proses Undi
+  const [winners, setWinners] = useState(() => {
+    const current = readJson(WINNERS_KEY, []);
+    if (!localStorage.getItem(WINNERS_INITIAL_KEY)) {
+      localStorage.setItem(WINNERS_INITIAL_KEY, JSON.stringify(current));
+    }
+    return current;
+  });
+  const [drawing, setDrawing] = useState(false);
+  const [highlightedWinner, setHighlightedWinner] = useState(null);
+
+  useEffect(() => {
+    localStorage.setItem(ALLOCATIONS_KEY, JSON.stringify(allocations));
+  }, [allocations]);
+
+  useEffect(() => {
+    localStorage.setItem(PRIZES_KEY, JSON.stringify(prizes));
+    if (prizes.length > 0 && !prizes.some(p => p.id === selectedPrizeId)) {
+      setSelectedPrizeId(prizes[0].id);
+    }
+  }, [prizes, selectedPrizeId]);
+
+  useEffect(() => {
+    localStorage.setItem(WINNERS_KEY, JSON.stringify(winners));
+  }, [winners]);
+
+  // Ambil hanya transaksi yang mendapatkan kupon undian (kunci mati)
   const couponTransactions = useMemo(() => {
     const q = keyword.toLowerCase().trim();
     return transactions.filter(t => {
@@ -101,176 +132,149 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
         if (endDate && t.date > endDate) return false;
       }
 
-      const hasSplits = Array.isArray(t.couponSplits) && t.couponSplits.some(s => (s.name || '').trim() && (s.phone || '').trim());
-      const hasInfo = Boolean(((t.customerName || '').trim() && (t.customerPhone || '').trim()) || hasSplits);
+      const txAlloc = allocations[t.id];
+      const hasInfo = Array.isArray(txAlloc) && txAlloc.length > 0
+        ? txAlloc.every(a => (a.name || '').trim() && (a.phone || '').trim())
+        : Boolean((t.customerName || '').trim() && (t.customerPhone || '').trim());
+
       if (statusFilter === 'COMPLETE' && !hasInfo) return false;
       if (statusFilter === 'INCOMPLETE' && hasInfo) return false;
 
       if (q) {
-        const matchId = t.id.toLowerCase().includes(q);
+        const matchId = (t.id || '').toLowerCase().includes(q);
         const matchName = (t.customerName || '').toLowerCase().includes(q);
         const matchPhone = (t.customerPhone || '').toLowerCase().includes(q);
         const matchSummary = (t.summary || '').toLowerCase().includes(q);
-        const matchSplit = Array.isArray(t.couponSplits) && t.couponSplits.some(
-          s => (s.name || '').toLowerCase().includes(q) || (s.phone || '').toLowerCase().includes(q)
-        );
-        return matchId || matchName || matchPhone || matchSummary || matchSplit;
+        const matchAlloc = Array.isArray(txAlloc)
+          ? txAlloc.some(
+              a =>
+                (a.name || '').toLowerCase().includes(q) ||
+                (a.phone || '').toLowerCase().includes(q)
+            )
+          : false;
+        return matchId || matchName || matchPhone || matchSummary || matchAlloc;
       }
       return true;
     });
-  }, [transactions, keyword, dateFilter, startDate, endDate, statusFilter, today]);
-
-  // Filter kupon manual sesuai keyword & status
-  const filteredManualCoupons = useMemo(() => {
-    const q = keyword.toLowerCase().trim();
-    return manualCoupons.filter(m => {
-      if (dateFilter === 'today' && m.date !== today) return false;
-      if (dateFilter === 'month' && (!m.date || !m.date.startsWith(today.slice(0, 7)))) return false;
-      if (dateFilter === 'custom') {
-        if (startDate && m.date < startDate) return false;
-        if (endDate && m.date > endDate) return false;
-      }
-
-      const hasInfo = Boolean((m.customerName || '').trim() && (m.customerPhone || '').trim());
-      if (statusFilter === 'COMPLETE' && !hasInfo) return false;
-      if (statusFilter === 'INCOMPLETE' && hasInfo) return false;
-
-      if (q) {
-        return (
-          (m.code || '').toLowerCase().includes(q) ||
-          (m.customerName || '').toLowerCase().includes(q) ||
-          (m.customerPhone || '').toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [manualCoupons, keyword, dateFilter, startDate, endDate, statusFilter, today]);
+  }, [transactions, keyword, dateFilter, startDate, endDate, statusFilter, today, allocations]);
 
   const stats = useMemo(() => {
-    const txKupon = couponTransactions.reduce((s, t) => s + Number(t.couponCount || 0), 0);
-    const manualKupon = filteredManualCoupons.reduce((s, m) => s + Number(m.couponCount || 0), 0);
-    const totalKupon = txKupon + manualKupon;
-    const totalNota = couponTransactions.length + filteredManualCoupons.length;
-
-    const lengkapTx = couponTransactions.filter(t => {
-      const hasSplits = Array.isArray(t.couponSplits) && t.couponSplits.some(s => (s.name || '').trim() && (s.phone || '').trim());
-      return Boolean(((t.customerName || '').trim() && (t.customerPhone || '').trim()) || hasSplits);
+    const totalKupon = couponTransactions.reduce((s, t) => s + Number(t.couponCount || 0), 0);
+    const totalNota = couponTransactions.length;
+    const lengkap = couponTransactions.filter(t => {
+      const txAlloc = allocations[t.id];
+      if (Array.isArray(txAlloc) && txAlloc.length > 0) {
+        return txAlloc.every(a => (a.name || '').trim() && (a.phone || '').trim());
+      }
+      return Boolean((t.customerName || '').trim() && (t.customerPhone || '').trim());
     }).length;
-
-    const lengkapManual = filteredManualCoupons.filter(
-      m => (m.customerName || '').trim() && (m.customerPhone || '').trim()
-    ).length;
-
-    const lengkap = lengkapTx + lengkapManual;
     const belumLengkap = totalNota - lengkap;
-    return { totalKupon, totalNota, lengkap, belumLengkap, manualKupon };
-  }, [couponTransactions, filteredManualCoupons]);
+    return { totalKupon, totalNota, lengkap, belumLengkap };
+  }, [couponTransactions, allocations]);
 
-  // Rekap akumulasi kupon per peserta (mendukung 1 nota banyak nama + kupon manual)
+  // Rekap akumulasi kupon per peserta (mendukung 1 nama atau beberapa nama pada 1 nota)
   const groupedParticipants = useMemo(() => {
     const map = {};
 
-    const addEntry = (rawName, rawPhone, count, belanja, fallbackKey) => {
-      const phone = (rawPhone || '').trim();
-      const name = (rawName || '').trim();
-      const key = phone ? `PHONE:${phone}` : name ? `NAME:${name.toLowerCase()}` : fallbackKey;
-
-      if (!map[key]) {
-        map[key] = {
-          key,
-          customerName: name || '(Nama Belum Diisi)',
-          customerPhone: phone || '(No. HP Belum Diisi)',
-          totalKupon: 0,
-          totalBelanja: 0,
-          notaCount: 0
-        };
-      }
-      if (name && map[key].customerName === '(Nama Belum Diisi)') {
-        map[key].customerName = name;
-      }
-      map[key].totalKupon += Number(count || 0);
-      map[key].totalBelanja += Number(belanja || 0);
-      map[key].notaCount += 1;
-    };
-
     couponTransactions.forEach(t => {
-      const totalCoupon = Number(t.couponCount || 0);
-      const splits = Array.isArray(t.couponSplits) ? t.couponSplits.filter(s => Number(s.count || 0) > 0) : [];
+      const totalTxCoupon = Number(t.couponCount || 0);
+      const txAlloc = allocations[t.id];
 
-      if (splits.length > 0) {
-        const allocated = splits.reduce((acc, s) => acc + Number(s.count || 0), 0);
-        splits.forEach((s, i) => {
-          addEntry(
-            s.name || t.customerName,
-            s.phone || t.customerPhone,
-            Number(s.count || 0),
-            i === 0 ? Number(t.total || 0) : 0,
-            `NOTA:${t.id}:SPLIT:${i}`
-          );
-        });
-        const remaining = totalCoupon - allocated;
-        if (remaining > 0) {
-          addEntry(t.customerName, t.customerPhone, remaining, 0, `NOTA:${t.id}:REM`);
+      const entries =
+        Array.isArray(txAlloc) && txAlloc.length > 0
+          ? txAlloc.map(a => ({
+              name: (a.name || '').trim(),
+              phone: (a.phone || '').trim(),
+              kupon: Math.max(0, Number(a.count || 0)),
+              belanja: Number(t.total || 0)
+            }))
+          : [
+              {
+                name: (t.customerName || '').trim(),
+                phone: (t.customerPhone || '').trim(),
+                kupon: totalTxCoupon,
+                belanja: Number(t.total || 0)
+              }
+            ];
+
+      entries.forEach((ent, idx) => {
+        const key = ent.phone
+          ? `PHONE:${ent.phone}`
+          : ent.name
+          ? `NAME:${ent.name.toLowerCase()}`
+          : `NOTA:${t.id}:${idx}`;
+
+        if (!map[key]) {
+          map[key] = {
+            key,
+            customerName: ent.name || '(Nama Belum Diisi)',
+            customerPhone: ent.phone || '(No. HP Belum Diisi)',
+            totalKupon: 0,
+            totalBelanja: 0,
+            notaCount: 0
+          };
         }
-      } else {
-        addEntry(t.customerName, t.customerPhone, totalCoupon, Number(t.total || 0), `NOTA:${t.id}`);
-      }
-    });
-
-    filteredManualCoupons.forEach(m => {
-      addEntry(m.customerName, m.customerPhone, Number(m.couponCount || 0), 0, `MANUAL:${m.id}`);
+        if (ent.name && map[key].customerName === '(Nama Belum Diisi)') {
+          map[key].customerName = ent.name;
+        }
+        if (ent.phone && map[key].customerPhone === '(No. HP Belum Diisi)') {
+          map[key].customerPhone = ent.phone;
+        }
+        map[key].totalKupon += ent.kupon;
+        if (idx === 0) {
+          map[key].totalBelanja += ent.belanja;
+          map[key].notaCount += 1;
+        }
+      });
     });
 
     return Object.values(map).sort((a, b) => b.totalKupon - a.totalKupon);
-  }, [couponTransactions, filteredManualCoupons]);
+  }, [couponTransactions, allocations]);
 
-  // =========================================================================
-  // EDIT NOTA (MENDUKUNG 1 NAMA ATAU PECAH BANYAK NAMA)
-  // =========================================================================
+  // Daftar tiket kupon individu untuk proses pengundian (bobot per kupon)
+  const rafflePool = useMemo(() => {
+    const pool = [];
+    couponTransactions.forEach(t => {
+      const totalTxCoupon = Number(t.couponCount || 0);
+      const txAlloc = allocations[t.id];
+
+      if (Array.isArray(txAlloc) && txAlloc.length > 0) {
+        txAlloc.forEach((a, aIdx) => {
+          const cnt = Math.max(0, Number(a.count || 0));
+          for (let i = 0; i < cnt; i++) {
+            pool.push({
+              ticketId: `${t.id}-A${aIdx + 1}-${i + 1}`,
+              txId: t.id,
+              customerName: (a.name || t.customerName || 'Peserta Undian').trim(),
+              customerPhone: (a.phone || t.customerPhone || '-').trim(),
+              total: Number(t.total || 0),
+              date: t.date
+            });
+          }
+        });
+      } else {
+        for (let i = 0; i < totalTxCoupon; i++) {
+          pool.push({
+            ticketId: `${t.id}-${i + 1}`,
+            txId: t.id,
+            customerName: (t.customerName || 'Peserta Undian').trim(),
+            customerPhone: (t.customerPhone || '-').trim(),
+            total: Number(t.total || 0),
+            date: t.date
+          });
+        }
+      }
+    });
+    return pool;
+  }, [couponTransactions, allocations]);
+
   const startEdit = (tx) => {
     setEditingId(tx.id);
     setEditForm({
       customerName: tx.customerName || '',
       customerPhone: tx.customerPhone || '',
-      couponCount: Number(tx.couponCount || 1),
-      couponSplits: Array.isArray(tx.couponSplits) ? tx.couponSplits.map(s => ({ ...s })) : []
+      couponCount: Number(tx.couponCount || 1)
     });
-  };
-
-  const addSplitRow = () => {
-    const maxCount = isAdmin
-      ? Math.max(0, parseInt(String(editForm.couponCount || '0'), 10) || 0)
-      : Number(editForm.couponCount || 1);
-
-    const used = editForm.couponSplits.reduce((s, r) => s + Number(r.count || 0), 0);
-    const defaultNewCount = Math.max(1, maxCount - used);
-
-    setEditForm(prev => ({
-      ...prev,
-      couponSplits: [
-        ...prev.couponSplits,
-        {
-          name: prev.couponSplits.length === 0 ? prev.customerName : '',
-          phone: prev.couponSplits.length === 0 ? prev.customerPhone : '',
-          count: prev.couponSplits.length === 0 ? 1 : defaultNewCount
-        }
-      ]
-    }));
-  };
-
-  const updateSplitRow = (idx, field, value) => {
-    setEditForm(prev => {
-      const next = [...prev.couponSplits];
-      next[idx] = { ...next[idx], [field]: value };
-      return { ...prev, couponSplits: next };
-    });
-  };
-
-  const removeSplitRow = (idx) => {
-    setEditForm(prev => ({
-      ...prev,
-      couponSplits: prev.couponSplits.filter((_, i) => i !== idx)
-    }));
   };
 
   const saveEdit = (tx) => {
@@ -278,29 +282,21 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
       ? Math.max(0, parseInt(String(editForm.couponCount || '0'), 10) || 0)
       : Number(tx.couponCount || 0);
 
-    const cleanedSplits = (editForm.couponSplits || [])
-      .map(s => ({
-        name: (s.name || '').trim(),
-        phone: (s.phone || '').trim(),
-        count: Math.max(0, parseInt(String(s.count || '0'), 10) || 0)
-      }))
-      .filter(s => s.count > 0 && (s.name || s.phone));
+    const nextName = editForm.customerName.trim();
+    const nextPhone = editForm.customerPhone.trim();
 
-    const totalSplitCoupons = cleanedSplits.reduce((s, item) => s + item.count, 0);
-    if (cleanedSplits.length > 0 && totalSplitCoupons > nextCouponCount) {
-      alert(`Total pecahan kupon (${totalSplitCoupons}) melebihi jumlah kupon nota (${nextCouponCount}).`);
-      return;
+    if (Array.isArray(allocations[tx.id]) && allocations[tx.id].length === 1) {
+      setAllocations(prev => ({
+        ...prev,
+        [tx.id]: [{ ...prev[tx.id][0], name: nextName, phone: nextPhone, count: nextCouponCount }]
+      }));
     }
-
-    const primaryName = editForm.customerName.trim() || (cleanedSplits[0]?.name || '');
-    const primaryPhone = editForm.customerPhone.trim() || (cleanedSplits[0]?.phone || '');
 
     actions.updateTransaction({
       ...tx,
-      customerName: primaryName,
-      customerPhone: primaryPhone,
-      couponCount: nextCouponCount,
-      couponSplits: cleanedSplits
+      customerName: nextName,
+      customerPhone: nextPhone,
+      couponCount: nextCouponCount
     });
     setEditingId(null);
   };
@@ -309,161 +305,226 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
     if (!window.confirm(`Hapus transaksi ${tx.id} beserta ${tx.couponCount} kuponnya & kembalikan stok barang?`)) {
       return;
     }
+    setAllocations(prev => {
+      const copy = { ...prev };
+      delete copy[tx.id];
+      return copy;
+    });
     actions.deleteTransaction(tx.id, true);
   };
 
-  // =========================================================================
-  // HANDLER KUPON MANUAL
-  // =========================================================================
+  // Buka modal/panel alokasi 1 nama atau beberapa nama untuk transaksi berkupon banyak
+  const openAllocation = (tx) => {
+    const total = Math.max(1, Number(tx.couponCount || 1));
+    const existing = allocations[tx.id];
+    if (Array.isArray(existing) && existing.length > 0) {
+      setAllocRows(existing.map(r => ({ ...r })));
+    } else {
+      setAllocRows([
+        {
+          name: tx.customerName || '',
+          phone: tx.customerPhone || '',
+          count: total
+        }
+      ]);
+    }
+    setAllocatingTx(tx);
+  };
+
+  const addAllocationRow = () => {
+    setAllocRows(prev => [...prev, { name: '', phone: '', count: 1 }]);
+  };
+
+  const removeAllocationRow = (idx) => {
+    setAllocRows(prev => (prev.length <= 1 ? prev : prev.filter((_, i) => i !== idx)));
+  };
+
+  const saveAllocation = () => {
+    if (!allocatingTx) return;
+    const cleaned = allocRows
+      .map(r => ({
+        name: (r.name || '').trim(),
+        phone: (r.phone || '').trim(),
+        count: Math.max(0, parseInt(String(r.count || '0'), 10) || 0)
+      }))
+      .filter(r => r.count > 0);
+
+    const totalAllocated = cleaned.reduce((s, r) => s + r.count, 0);
+    const primary = cleaned[0] || { name: '', phone: '' };
+
+    setAllocations(prev => ({
+      ...prev,
+      [allocatingTx.id]: cleaned
+    }));
+
+    actions.updateTransaction({
+      ...allocatingTx,
+      customerName: primary.name,
+      customerPhone: primary.phone,
+      couponCount: isAdmin ? totalAllocated : Number(allocatingTx.couponCount || totalAllocated)
+    });
+
+    setAllocatingTx(null);
+    setAllocRows([]);
+  };
+
+  // Tambah Kupon Manual (ke transaksi yang ada atau buat transaksi kupon manual)
   const handleAddManualCoupon = (e) => {
     e.preventDefault();
-    const count = Math.max(1, parseInt(String(manualForm.couponCount || '1'), 10) || 1);
-    const newEntry = {
-      id: `MNL-${Date.now()}`,
-      code: manualForm.code.trim() || `KUPON-${String(manualCoupons.length + 1).padStart(4, '0')}`,
-      customerName: manualForm.customerName.trim(),
-      customerPhone: manualForm.customerPhone.trim(),
-      couponCount: count,
-      note: manualForm.note.trim(),
-      date: today,
-      time: getWitaDateTime().time || '00:00'
-    };
-    setManualCoupons(prev => [newEntry, ...prev]);
-    setManualForm({ code: '', customerName: '', customerPhone: '', couponCount: 1, note: '' });
-    setShowManualModal(false);
+    const countToAdd = Math.max(1, parseInt(String(manualForm.couponCount || '1'), 10) || 1);
+    const name = manualForm.customerName.trim();
+    const phone = manualForm.customerPhone.trim();
+
+    if (manualForm.targetTxId) {
+      const target = transactions.find(t => t.id === manualForm.targetTxId);
+      if (target) {
+        const nextCount = Number(target.couponCount || 0) + countToAdd;
+        const nextName = name || target.customerName || '';
+        const nextPhone = phone || target.customerPhone || '';
+
+        if (Array.isArray(allocations[target.id]) && allocations[target.id].length > 0) {
+          setAllocations(prev => {
+            const copy = [...prev[target.id]];
+            copy[0] = {
+              ...copy[0],
+              name: name || copy[0].name,
+              phone: phone || copy[0].phone,
+              count: Number(copy[0].count || 0) + countToAdd
+            };
+            return { ...prev, [target.id]: copy };
+          });
+        }
+
+        actions.updateTransaction({
+          ...target,
+          customerName: nextName,
+          customerPhone: nextPhone,
+          couponCount: nextCount
+        });
+      }
+    } else {
+      const { date, time } = getWitaDateTime();
+      const manualTx = {
+        id: `KPN-MAN-${Date.now().toString().slice(-6)}`,
+        date,
+        time,
+        summary: manualForm.note.trim() || `Kupon Manual (${countToAdd} Kupon)`,
+        items: [],
+        subtotal: 0,
+        discount: 0,
+        total: 0,
+        gift: '-',
+        paymentMethod: 'Kupon Manual',
+        couponCount: countToAdd,
+        customerName: name,
+        customerPhone: phone
+      };
+      actions.addTransaction(manualTx);
+    }
+
+    setManualForm({ targetTxId: '', customerName: '', customerPhone: '', couponCount: 1, note: '' });
+    setShowManualForm(false);
   };
 
-  const handleDeleteManualCoupon = (id) => {
-    if (!window.confirm('Hapus data kupon manual ini?')) return;
-    setManualCoupons(prev => prev.filter(m => m.id !== id));
-  };
-
-  // =========================================================================
-  // HANDLER UNDIAN & HADIAH (KHUSUS ADMIN)
-  // =========================================================================
+  // CRUD Hadiah Undian (Khusus Admin)
   const handleAddPrize = (e) => {
     e.preventDefault();
-    if (!prizeNameInput.trim()) return;
-    const newPrize = {
-      id: `PRZ-${Date.now()}`,
-      name: prizeNameInput.trim(),
-      qty: Math.max(1, parseInt(String(prizeQtyInput || '1'), 10) || 1)
+    if (!isAdmin) return;
+    const name = prizeForm.name.trim();
+    if (!name) return;
+    const qty = Math.max(1, parseInt(String(prizeForm.qty || '1'), 10) || 1);
+    const item = {
+      id: `HDH-${Date.now().toString().slice(-5)}`,
+      name,
+      qty,
+      description: prizeForm.description.trim()
     };
-    setPrizes(prev => [...prev, newPrize]);
-    if (!selectedPrizeId) setSelectedPrizeId(newPrize.id);
-    setPrizeNameInput('');
-    setPrizeQtyInput(1);
+    const next = [...prizes, item];
+    setPrizes(next);
+    setSelectedPrizeId(item.id);
+    setPrizeForm({ name: '', qty: 1, description: '' });
   };
 
-  const handleDeletePrize = (id) => {
-    if (!window.confirm('Hapus hadiah ini?')) return;
-    setPrizes(prev => prev.filter(p => p.id !== id));
-    if (selectedPrizeId === id) setSelectedPrizeId('');
+  const startEditPrize = (p) => {
+    if (!isAdmin) return;
+    setEditingPrizeId(p.id);
+    setEditPrizeForm({ name: p.name, qty: Number(p.qty || 1), description: p.description || '' });
   };
 
-  // Pool tiket individual untuk diundi (1 kupon = 1 tiket peluang)
-  const raffleTicketPool = useMemo(() => {
-    const winnerKeys = new Set(
-      winners.map(w => (w.customerPhone ? `PHONE:${w.customerPhone}` : `NAME:${w.customerName.toLowerCase()}`))
+  const saveEditPrize = (id) => {
+    if (!isAdmin) return;
+    setPrizes(prev =>
+      prev.map(p =>
+        p.id === id
+          ? {
+              ...p,
+              name: editPrizeForm.name.trim() || p.name,
+              qty: Math.max(1, parseInt(String(editPrizeForm.qty || '1'), 10) || 1),
+              description: editPrizeForm.description.trim()
+            }
+          : p
+      )
     );
-
-    const tickets = [];
-    const pushTickets = (name, phone, count, sourceRef) => {
-      const cleanName = (name || '').trim();
-      const cleanPhone = (phone || '').trim();
-      if (!cleanName && !cleanPhone) return; // Hanya kupon yang sudah ada identitasnya yang sah diundi
-
-      const participantKey = cleanPhone ? `PHONE:${cleanPhone}` : `NAME:${cleanName.toLowerCase()}`;
-      if (excludePreviousWinners && winnerKeys.has(participantKey)) return;
-
-      for (let i = 1; i <= count; i++) {
-        tickets.push({
-          ticketId: `${sourceRef}#${i}`,
-          sourceRef,
-          customerName: cleanName || '(Tanpa Nama)',
-          customerPhone: cleanPhone || '-',
-          participantKey
-        });
-      }
-    };
-
-    transactions.forEach(t => {
-      const totalCoupon = Number(t.couponCount || 0);
-      if (totalCoupon <= 0) return;
-
-      const splits = Array.isArray(t.couponSplits) ? t.couponSplits.filter(s => Number(s.count || 0) > 0) : [];
-      if (splits.length > 0) {
-        const allocated = splits.reduce((acc, s) => acc + Number(s.count || 0), 0);
-        splits.forEach((s, idx) => {
-          pushTickets(s.name || t.customerName, s.phone || t.customerPhone, Number(s.count || 0), `${t.id}-S${idx + 1}`);
-        });
-        const rem = totalCoupon - allocated;
-        if (rem > 0) {
-          pushTickets(t.customerName, t.customerPhone, rem, t.id);
-        }
-      } else {
-        pushTickets(t.customerName, t.customerPhone, totalCoupon, t.id);
-      }
-    });
-
-    manualCoupons.forEach(m => {
-      pushTickets(m.customerName, m.customerPhone, Number(m.couponCount || 0), m.code || m.id);
-    });
-
-    return tickets;
-  }, [transactions, manualCoupons, winners, excludePreviousWinners]);
-
-  const handleDrawRaffle = () => {
-    const activePrize = prizes.find(p => p.id === selectedPrizeId) || prizes[0];
-    if (!activePrize) {
-      alert('Silakan tambahkan dan pilih hadiah terlebih dahulu.');
-      return;
-    }
-
-    const wonCount = winners.filter(w => w.prizeId === activePrize.id).length;
-    if (wonCount >= activePrize.qty) {
-      alert(`Kuota pemenang untuk hadiah "${activePrize.name}" sudah penuh (${activePrize.qty}/${activePrize.qty}).`);
-      return;
-    }
-
-    if (raffleTicketPool.length === 0) {
-      alert('Tidak ada kupon peserta yang memenuhi syarat untuk diundi (pastikan nama/no. HP sudah diisi).');
-      return;
-    }
-
-    setIsRolling(true);
-    let ticks = 0;
-    const maxTicks = 28;
-    const interval = setInterval(() => {
-      const rand = raffleTicketPool[Math.floor(Math.random() * raffleTicketPool.length)];
-      setRollingPreview(rand);
-      ticks += 1;
-
-      if (ticks >= maxTicks) {
-        clearInterval(interval);
-        const finalWinner = raffleTicketPool[Math.floor(Math.random() * raffleTicketPool.length)];
-        setRollingPreview(finalWinner);
-        setIsRolling(false);
-
-        setWinners(prev => [
-          {
-            id: `WIN-${Date.now()}`,
-            prizeId: activePrize.id,
-            prizeName: activePrize.name,
-            customerName: finalWinner.customerName,
-            customerPhone: finalWinner.customerPhone,
-            ticketId: finalWinner.ticketId,
-            drawnAt: `${today} ${getWitaDateTime().time || ''}`
-          },
-          ...prev
-        ]);
-      }
-    }, 75);
+    setEditingPrizeId(null);
   };
 
-  const handleDeleteWinner = (id) => {
-    if (!window.confirm('Batalkan/hapus pemenang ini?')) return;
-    setWinners(prev => prev.filter(w => w.id !== id));
+  const deletePrize = (id) => {
+    if (!isAdmin) return;
+    setPrizes(prev => prev.filter(p => p.id !== id));
+  };
+
+  // Proses Undi (Khusus Admin)
+  const handleDrawWinner = () => {
+    if (!isAdmin || drawing || rafflePool.length === 0) return;
+    const prize = prizes.find(p => p.id === selectedPrizeId) || prizes[0];
+    setDrawing(true);
+    setHighlightedWinner(null);
+
+    let ticks = 0;
+    const timer = setInterval(() => {
+      const sample = rafflePool[Math.floor(Math.random() * rafflePool.length)];
+      setHighlightedWinner(sample);
+      ticks += 1;
+      if (ticks >= 14) {
+        clearInterval(timer);
+        const chosen = rafflePool[Math.floor(Math.random() * rafflePool.length)];
+        const { date, time } = getWitaDateTime();
+        const record = {
+          id: `WIN-${Date.now().toString().slice(-6)}`,
+          prizeName: prize ? prize.name : 'Hadiah Undian',
+          ticketId: chosen.ticketId,
+          txId: chosen.txId,
+          customerName: chosen.customerName || 'Peserta Undian',
+          customerPhone: chosen.customerPhone || '-',
+          drawnAt: `${date} ${time}`
+        };
+        setWinners(prev => [record, ...prev]);
+        setHighlightedWinner(record);
+        setDrawing(false);
+      }
+    }, 80);
+  };
+
+  // Reset & Kembalikan ke Awal (Khusus Admin)
+  const handleResetAllRaffle = () => {
+    if (!isAdmin) return;
+    if (!window.confirm('Reset riwayat pemenang undian & alokasi kupon ke kondisi awal?')) return;
+    const initWinners = readJson(WINNERS_INITIAL_KEY, []);
+    const initAlloc = readJson(ALLOCATIONS_INITIAL_KEY, {});
+    setWinners(initWinners);
+    setAllocations(initAlloc);
+    setHighlightedWinner(null);
+    localStorage.setItem(WINNERS_KEY, JSON.stringify(initWinners));
+    localStorage.setItem(ALLOCATIONS_KEY, JSON.stringify(initAlloc));
+  };
+
+  const handleRestoreInitialPrizes = () => {
+    if (!isAdmin) return;
+    if (!window.confirm('Kembalikan daftar hadiah undian ke setelan awal?')) return;
+    const initPrizes = readJson(PRIZES_INITIAL_KEY, DEFAULT_PRIZES);
+    setPrizes(initPrizes);
+    localStorage.setItem(PRIZES_KEY, JSON.stringify(initPrizes));
+    if (initPrizes[0]) setSelectedPrizeId(initPrizes[0].id);
   };
 
   const handleExportPDF = () => {
@@ -480,227 +541,440 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Kartu Statistik Kupon Undian */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div
-          className="bg-gradient-to-br from-amber-500 via-amber-600 to-orange-600 text-white p-4 rounded-2xl border-b-4 border-amber-800"
-          style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 12px 24px -6px rgba(217,119,6,0.4)' }}
-        >
-          <div className="flex items-center justify-between text-xs font-bold opacity-90">
-            <span>Total {settings.couponName || 'Kupon Undian'}</span>
-            <Ticket className="w-4 h-4" />
-          </div>
-          <p className="text-xl sm:text-2xl font-extrabold mt-2">{stats.totalKupon} Kupon</p>
-          {stats.manualKupon > 0 && (
-            <p className="text-[11px] opacity-90 mt-0.5">Termasuk {stats.manualKupon} kupon manual</p>
+      {/* Navigasi Sub-Menu: Data Kupon & Sub-Menu Undi (Hanya Muncul Saat Admin Aktif) */}
+      <div className="card-3d p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSubMenu('data')}
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border-b-2 transition ${
+              subMenu === 'data'
+                ? 'bg-slate-900 text-white border-slate-950 shadow'
+                : 'bg-slate-100 text-slate-600 border-slate-200 hover:bg-slate-200/70'
+            }`}
+          >
+            <Ticket className="w-3.5 h-3.5 text-amber-400" /> Data Kupon & Peserta
+          </button>
+
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setSubMenu('undi')}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 border-b-2 transition ${
+                subMenu === 'undi'
+                  ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white border-orange-800 shadow'
+                  : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Undi & Hadiah (Admin)
+            </button>
           )}
         </div>
 
-        <div className="card-3d p-4">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
-            <span>Nota / Kupon Terdaftar</span>
-            <Users className="w-4 h-4 text-blue-600" />
-          </div>
-          <p className="text-lg sm:text-xl font-extrabold text-slate-900 mt-2">{stats.totalNota} Data</p>
-        </div>
-
-        <div className="card-3d p-4">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
-            <span>Data Peserta Lengkap</span>
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          </div>
-          <p className="text-lg sm:text-xl font-extrabold text-emerald-700 mt-2">{stats.lengkap} Data</p>
-        </div>
-
-        <div className="card-3d p-4">
-          <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
-            <span>Belum Isi Nama/HP</span>
-            <AlertCircle className="w-4 h-4 text-rose-500" />
-          </div>
-          <p className="text-lg sm:text-xl font-extrabold text-rose-600 mt-2">{stats.belumLengkap} Data</p>
-        </div>
+        <button
+          type="button"
+          onClick={() => setShowManualForm(v => !v)}
+          className="btn-3d-emerald px-3 py-1.5 text-xs font-extrabold flex items-center gap-1.5"
+        >
+          <Plus className="w-3.5 h-3.5" /> Kupon Manual
+        </button>
       </div>
 
-      {/* Filter, Mode Tampilan & Export PDF */}
-      <div className="card-3d p-3.5 space-y-2.5">
-        <div className="flex flex-col sm:flex-row gap-2.5 justify-between">
-          <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={keyword}
-              onChange={e => setKeyword(e.target.value)}
-              placeholder="Cari nama peserta, nomor telepon, kode kupon, atau ID nota..."
-              className="input-3d w-full pl-9 pr-3 py-2 text-xs font-semibold"
-            />
-          </div>
-          <div className="flex flex-wrap gap-2">
+      {/* Form Input Kupon Manual */}
+      {showManualForm && (
+        <form onSubmit={handleAddManualCoupon} className="card-3d p-4 space-y-3 border-amber-300 bg-amber-50/40">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <Ticket className="w-4 h-4 text-amber-600" /> Tambah Kupon Manual
+            </h3>
             <button
-              onClick={() => setShowManualModal(true)}
-              className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs flex items-center gap-1.5 border-b-2 border-amber-700 shadow-sm"
+              type="button"
+              onClick={() => setShowManualForm(false)}
+              className="p-1 rounded-lg text-slate-500 hover:bg-slate-200/70"
             >
-              <Plus className="w-4 h-4" /> + Kupon Manual
-            </button>
-            <button
-              onClick={handleExportPDF}
-              disabled={couponTransactions.length === 0}
-              className="btn-3d-rose flex items-center justify-center gap-2 px-4 py-2 text-xs"
-            >
-              <FileDown className="w-4 h-4" /> Cetak PDF Kupon ({stats.totalKupon})
+              <X className="w-4 h-4" />
             </button>
           </div>
-        </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'all', label: 'Semua' },
-            { id: 'today', label: 'Hari Ini' },
-            { id: 'month', label: 'Bulan Ini' },
-            { id: 'custom', label: 'Tanggal' }
-          ].map(tab => (
-            <button
-              key={tab.id}
-              onClick={() => setDateFilter(tab.id)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold border-b-2 transition ${
-                dateFilter === tab.id
-                  ? 'bg-slate-900 text-white border-slate-950'
-                  : 'bg-slate-100 text-slate-600 border-slate-200'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-
-          <select
-            value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value)}
-            className="input-3d px-2.5 py-1.5 text-xs bg-white font-bold"
-          >
-            <option value="ALL">Semua Status Data</option>
-            <option value="INCOMPLETE">Belum Isi Nama / No. HP</option>
-            <option value="COMPLETE">Sudah Lengkap</option>
-          </select>
-
-          <div className="ml-auto flex rounded-xl overflow-hidden border border-slate-200">
-            <button
-              onClick={() => setViewMode('nota')}
-              className={`px-3 py-1.5 text-xs font-bold ${
-                viewMode === 'nota' ? 'bg-amber-500 text-white' : 'bg-white text-slate-600'
-              }`}
-            >
-              Per Nota (Edit Nama/HP)
-            </button>
-            <button
-              onClick={() => setViewMode('peserta')}
-              className={`px-3 py-1.5 text-xs font-bold ${
-                viewMode === 'peserta' ? 'bg-amber-500 text-white' : 'bg-white text-slate-600'
-              }`}
-            >
-              Akumulasi Peserta
-            </button>
-            {/* SUB MENU UNDI - HANYA MUNCUL UNTUK ADMIN */}
-            {isAdmin && (
-              <button
-                onClick={() => setViewMode('undi')}
-                className={`px-3 py-1.5 text-xs font-bold flex items-center gap-1 ${
-                  viewMode === 'undi'
-                    ? 'bg-gradient-to-r from-purple-600 to-indigo-600 text-white'
-                    : 'bg-purple-50 text-purple-700 hover:bg-purple-100'
-                }`}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Tempel ke Nota (Opsional)</label>
+              <select
+                value={manualForm.targetTxId}
+                onChange={e => setManualForm({ ...manualForm, targetTxId: e.target.value })}
+                className="input-3d w-full px-2.5 py-2 text-xs font-bold bg-white"
               >
-                <Gift className="w-3.5 h-3.5" /> Undi Hadiah
-              </button>
-            )}
-          </div>
-        </div>
-
-        {dateFilter === 'custom' && (
-          <div className="flex items-center gap-2 pt-1">
-            <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="input-3d px-2.5 py-1.5 text-xs" />
-            <span className="text-xs text-slate-400 font-bold">s/d</span>
-            <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="input-3d px-2.5 py-1.5 text-xs" />
-          </div>
-        )}
-      </div>
-
-      {/* =====================================================================
-          MODE 3: SUB MENU UNDI HADIAH (KHUSUS ADMIN)
-         ===================================================================== */}
-      {viewMode === 'undi' && isAdmin ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          {/* Kolom Kiri: Pengaturan Hadiah oleh Admin */}
-          <div className="card-3d p-4 space-y-3">
-            <div className="flex items-center gap-2 text-slate-900 font-extrabold text-sm border-b border-slate-100 pb-2">
-              <Gift className="w-4 h-4 text-purple-600" />
-              <span>Daftar Hadiah Undian</span>
+                <option value="">-- Nota Kupon Manual Baru --</option>
+                {transactions.slice(0, 50).map(t => (
+                  <option key={t.id} value={t.id}>
+                    {t.id} ({t.customerName || 'Umum'})
+                  </option>
+                ))}
+              </select>
             </div>
 
-            <form onSubmit={handleAddPrize} className="space-y-2">
-              <div>
-                <label className="text-[11px] font-bold text-slate-600 block mb-1">Nama Hadiah</label>
-                <input
-                  type="text"
-                  required
-                  value={prizeNameInput}
-                  onChange={e => setPrizeNameInput(e.target.value)}
-                  placeholder="Contoh: Kulkas 2 Pintu / Voucher 500rb"
-                  className="input-3d w-full px-3 py-2 text-xs font-semibold"
-                />
-              </div>
-              <div className="flex gap-2 items-end">
-                <div className="w-24">
-                  <label className="text-[11px] font-bold text-slate-600 block mb-1">Jumlah</label>
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Nama Peserta</label>
+              <input
+                type="text"
+                value={manualForm.customerName}
+                onChange={e => setManualForm({ ...manualForm, customerName: e.target.value })}
+                placeholder="Nama peserta..."
+                className="input-3d w-full px-3 py-2 text-xs font-bold bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">No. HP / WA</label>
+              <input
+                type="tel"
+                value={manualForm.customerPhone}
+                onChange={e => setManualForm({ ...manualForm, customerPhone: e.target.value })}
+                placeholder="08xxxxxxxxxx"
+                className="input-3d w-full px-3 py-2 text-xs font-bold bg-white"
+              />
+            </div>
+
+            <div>
+              <label className="block font-bold text-slate-600 mb-1">Jumlah Kupon</label>
+              <input
+                type="number"
+                min="1"
+                required
+                value={manualForm.couponCount}
+                onChange={e => setManualForm({ ...manualForm, couponCount: e.target.value })}
+                className="input-3d w-full px-3 py-2 text-xs font-extrabold text-center bg-white"
+              />
+            </div>
+
+            <div className="flex items-end gap-1.5">
+              <input
+                type="text"
+                value={manualForm.note}
+                onChange={e => setManualForm({ ...manualForm, note: e.target.value })}
+                placeholder="Keterangan..."
+                className="input-3d flex-1 px-2.5 py-2 text-xs font-semibold bg-white"
+              />
+              <button type="submit" className="btn-3d-emerald px-3 py-2 text-xs font-extrabold shrink-0">
+                Simpan
+              </button>
+            </div>
+          </div>
+        </form>
+      )}
+
+      {/* Panel Alokasi Multi-Nama (Satu Nama atau Beberapa Nama pada 1 Nota) */}
+      {allocatingTx && (
+        <div className="card-3d p-4 space-y-3 border-2 border-amber-400 bg-white">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <div>
+              <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Split className="w-4 h-4 text-amber-600" />
+                Atur Nama Kupon Nota {allocatingTx.id} (Total Kupon: {allocatingTx.couponCount})
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                Bisa memakai 1 nama saja atau dibagi ke beberapa nama berbeda beserta jumlah kuponnya.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAllocatingTx(null)}
+              className="p-1.5 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {allocRows.map((row, idx) => (
+              <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center text-xs">
+                <div className="sm:col-span-5">
+                  <input
+                    type="text"
+                    value={row.name}
+                    onChange={e => {
+                      const next = [...allocRows];
+                      next[idx] = { ...next[idx], name: e.target.value };
+                      setAllocRows(next);
+                    }}
+                    placeholder={`Nama peserta ke-${idx + 1}...`}
+                    className="input-3d w-full px-3 py-1.5 font-bold"
+                  />
+                </div>
+                <div className="sm:col-span-4">
+                  <input
+                    type="tel"
+                    value={row.phone}
+                    onChange={e => {
+                      const next = [...allocRows];
+                      next[idx] = { ...next[idx], phone: e.target.value };
+                      setAllocRows(next);
+                    }}
+                    placeholder="No. HP / WA..."
+                    className="input-3d w-full px-3 py-1.5 font-bold"
+                  />
+                </div>
+                <div className="sm:col-span-2 flex items-center gap-1">
                   <input
                     type="number"
                     min="1"
-                    value={prizeQtyInput}
-                    onChange={e => setPrizeQtyInput(e.target.value)}
-                    className="input-3d w-full px-2.5 py-2 text-xs font-extrabold text-center"
+                    value={row.count}
+                    onChange={e => {
+                      const next = [...allocRows];
+                      next[idx] = { ...next[idx], count: e.target.value };
+                      setAllocRows(next);
+                    }}
+                    className="input-3d w-full px-2 py-1.5 text-center font-extrabold"
                   />
+                  <span className="text-[11px] font-bold text-slate-500">Kpn</span>
                 </div>
-                <button
-                  type="submit"
-                  className="flex-1 py-2 px-3 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs flex items-center justify-center gap-1 border-b-2 border-purple-800"
-                >
-                  <Plus className="w-4 h-4" /> Tambah Hadiah
-                </button>
+                <div className="sm:col-span-1 flex justify-end">
+                  {allocRows.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => removeAllocationRow(idx)}
+                      className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                      title="Hapus baris"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
               </div>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+            <button
+              type="button"
+              onClick={addAllocationRow}
+              className="px-3 py-1.5 rounded-xl bg-amber-100 text-amber-900 font-extrabold text-xs flex items-center gap-1 hover:bg-amber-200"
+            >
+              <Plus className="w-3.5 h-3.5" /> Tambah Nama Lain
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAllocatingTx(null)}
+                className="px-3 py-1.5 rounded-xl bg-slate-200 text-slate-700 font-bold text-xs"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={saveAllocation}
+                className="btn-3d-emerald px-4 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1"
+              >
+                <Check className="w-3.5 h-3.5" /> Simpan Alokasi
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-MENU UNDI (KHUSUS ADMIN) */}
+      {isAdmin && subMenu === 'undi' ? (
+        <div className="space-y-4">
+          {/* Panel Pengundian & Reset / Kembalikan ke Awal */}
+          <div className="card-3d p-4 space-y-4 border-amber-300">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-500" /> Pengundian Kupon (Khusus Admin)
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Total tiket kupon siap diundi: <strong>{rafflePool.length} Kupon</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleResetAllRaffle}
+                className="px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300 text-xs font-extrabold flex items-center gap-1.5"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset & Kembalikan ke Awal
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end text-xs">
+              <div className="sm:col-span-2">
+                <label className="block font-bold text-slate-600 mb-1">Pilih Hadiah yang Diundi</label>
+                <select
+                  value={selectedPrizeId}
+                  onChange={e => setSelectedPrizeId(e.target.value)}
+                  className="input-3d w-full px-3 py-2 font-extrabold bg-white"
+                >
+                  {prizes.length === 0 ? (
+                    <option value="">Belum ada hadiah — tambahkan di bawah</option>
+                  ) : (
+                    prizes.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} (Stok Hadiah: {p.qty}) {p.description ? `- ${p.description}` : ''}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleDrawWinner}
+                disabled={drawing || rafflePool.length === 0}
+                className="btn-3d-rose py-2.5 px-4 text-xs font-extrabold flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                <Sparkles className={`w-4 h-4 ${drawing ? 'animate-spin' : ''}`} />
+                {drawing ? 'Mengundi...' : 'Mulai Undi Sekarang'}
+              </button>
+            </div>
+
+            {highlightedWinner && (
+              <div className="p-4 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 text-white shadow-lg flex flex-col sm:flex-row items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] uppercase tracking-wider font-extrabold bg-black/20 px-2 py-0.5 rounded-md">
+                    {drawing ? 'Mengacak Kupon...' : 'Pemenang Terpilih'}
+                  </span>
+                  <p className="text-lg font-extrabold mt-1">
+                    {highlightedWinner.customerName || 'Peserta Undian'}
+                  </p>
+                  <p className="text-xs opacity-90">
+                    No. HP: {highlightedWinner.customerPhone || '-'} • Tiket: {highlightedWinner.ticketId}
+                  </p>
+                </div>
+                {highlightedWinner.prizeName && (
+                  <div className="bg-white/15 px-3 py-2 rounded-xl text-center">
+                    <span className="text-[10px] font-bold block opacity-85">Hadiah</span>
+                    <span className="text-xs font-extrabold">{highlightedWinner.prizeName}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* CRUD Hadiah Undian (Khusus Admin) */}
+          <div className="card-3d p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                <Gift className="w-4 h-4 text-emerald-600" /> Kelola Hadiah Undian (CRUD Admin)
+              </h3>
+              <button
+                type="button"
+                onClick={handleRestoreInitialPrizes}
+                className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold flex items-center gap-1"
+              >
+                <RotateCcw className="w-3 h-3" /> Kembalikan Hadiah ke Awal
+              </button>
+            </div>
+
+            <form onSubmit={handleAddPrize} className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+              <input
+                type="text"
+                required
+                value={prizeForm.name}
+                onChange={e => setPrizeForm({ ...prizeForm, name: e.target.value })}
+                placeholder="Nama hadiah undian (contoh: Kulkas / Sepeda / Paket Sembako)..."
+                className="input-3d sm:col-span-5 px-3 py-2 font-bold"
+              />
+              <input
+                type="number"
+                min="1"
+                required
+                value={prizeForm.qty}
+                onChange={e => setPrizeForm({ ...prizeForm, qty: e.target.value })}
+                placeholder="Jumlah"
+                className="input-3d sm:col-span-2 px-2 py-2 text-center font-extrabold"
+              />
+              <input
+                type="text"
+                value={prizeForm.description}
+                onChange={e => setPrizeForm({ ...prizeForm, description: e.target.value })}
+                placeholder="Keterangan hadiah..."
+                className="input-3d sm:col-span-3 px-3 py-2 font-semibold"
+              />
+              <button type="submit" className="btn-3d-emerald sm:col-span-2 py-2 px-3 font-extrabold flex items-center justify-center gap-1">
+                <Plus className="w-4 h-4" /> Tambah
+              </button>
             </form>
 
-            <div className="space-y-1.5 pt-2 max-h-72 overflow-y-auto">
+            <div className="divide-y divide-slate-100 border border-slate-100 rounded-xl overflow-hidden text-xs">
               {prizes.length === 0 ? (
-                <p className="text-xs text-slate-400 text-center py-4">Belum ada hadiah ditambahkan.</p>
+                <p className="p-4 text-center text-slate-400">Belum ada hadiah undian.</p>
               ) : (
                 prizes.map(p => {
-                  const wonCount = winners.filter(w => w.prizeId === p.id).length;
-                  const isSelected = (selectedPrizeId || prizes[0]?.id) === p.id;
+                  const isEd = editingPrizeId === p.id;
                   return (
-                    <div
-                      key={p.id}
-                      onClick={() => setSelectedPrizeId(p.id)}
-                      className={`p-2.5 rounded-xl border cursor-pointer flex items-center justify-between transition ${
-                        isSelected
-                          ? 'bg-purple-50 border-purple-400 ring-1 ring-purple-300'
-                          : 'bg-slate-50 border-slate-200 hover:bg-slate-100'
-                      }`}
-                    >
-                      <div>
-                        <p className="text-xs font-extrabold text-slate-900">{p.name}</p>
-                        <p className="text-[11px] font-semibold text-slate-500">
-                          Terundi: <span className="text-purple-700 font-bold">{wonCount} / {p.qty}</span> pemenang
-                        </p>
+                    <div key={p.id} className="p-3 flex flex-wrap items-center justify-between gap-2 bg-white hover:bg-slate-50">
+                      {isEd ? (
+                        <div className="flex flex-wrap items-center gap-2 flex-1">
+                          <input
+                            type="text"
+                            value={editPrizeForm.name}
+                            onChange={e => setEditPrizeForm({ ...editPrizeForm, name: e.target.value })}
+                            className="input-3d px-2.5 py-1 font-bold flex-1 min-w-[140px]"
+                          />
+                          <input
+                            type="number"
+                            min="1"
+                            value={editPrizeForm.qty}
+                            onChange={e => setEditPrizeForm({ ...editPrizeForm, qty: e.target.value })}
+                            className="input-3d w-16 px-2 py-1 text-center font-extrabold"
+                          />
+                          <input
+                            type="text"
+                            value={editPrizeForm.description}
+                            onChange={e => setEditPrizeForm({ ...editPrizeForm, description: e.target.value })}
+                            className="input-3d px-2.5 py-1 font-semibold flex-1 min-w-[120px]"
+                          />
+                        </div>
+                      ) : (
+                        <div>
+                          <span className="font-extrabold text-slate-900">{p.name}</span>
+                          <span className="ml-2 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 font-extrabold text-[11px]">
+                            {p.qty} Hadiah
+                          </span>
+                          {p.description && (
+                            <span className="block text-[11px] text-slate-500 mt-0.5">{p.description}</span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-1.5">
+                        {isEd ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => saveEditPrize(p.id)}
+                              className="p-1.5 rounded-lg bg-emerald-600 text-white"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingPrizeId(null)}
+                              className="p-1.5 rounded-lg bg-slate-200 text-slate-700"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEditPrize(p)}
+                              className="p-1.5 rounded-lg bg-amber-100 text-amber-800 hover:bg-amber-200"
+                              title="Edit Hadiah"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deletePrize(p.id)}
+                              className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
+                              title="Hapus Hadiah"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeletePrize(p.id);
-                        }}
-                        className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-100"
-                        title="Hapus Hadiah"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
                     </div>
                   );
                 })
@@ -708,146 +982,186 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
             </div>
           </div>
 
-          {/* Kolom Tengah: Mesin Pengundian */}
-          <div className="card-3d p-5 flex flex-col justify-between bg-gradient-to-b from-slate-900 to-slate-800 text-white">
-            <div className="space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center gap-1.5">
-                  <Sparkles className="w-4 h-4" /> Mesin Undian Kupon
-                </span>
-                <span className="text-[11px] bg-white/10 px-2.5 py-0.5 rounded-full font-bold">
-                  {raffleTicketPool.length} Kupon Siap Diundi
-                </span>
-              </div>
-
-              <div className="pt-1">
-                <label className="text-[11px] text-slate-300 font-semibold block mb-1">Hadiah yang Sedang Diundi:</label>
-                <select
-                  value={selectedPrizeId || prizes[0]?.id || ''}
-                  onChange={e => setSelectedPrizeId(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-800 border border-slate-600 text-white text-xs font-extrabold"
-                >
-                  {prizes.length === 0 && <option value="">-- Tambahkan Hadiah Dulu --</option>}
-                  {prizes.map(p => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} (Kuota: {p.qty})
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            {/* Layar Hasil Kocokan */}
-            <div className="my-5 p-5 rounded-2xl bg-gradient-to-br from-amber-500/20 via-purple-500/20 to-slate-900 border border-amber-400/40 text-center space-y-1.5 min-h-[140px] flex flex-col items-center justify-center">
-              {rollingPreview ? (
-                <>
-                  <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/30">
-                    {rollingPreview.ticketId}
-                  </span>
-                  <p className="text-xl sm:text-2xl font-black tracking-tight text-white">
-                    {rollingPreview.customerName}
-                  </p>
-                  <p className="text-xs font-bold text-amber-300">{rollingPreview.customerPhone}</p>
-                </>
-              ) : (
-                <p className="text-xs text-slate-400 font-semibold">
-                  Klik tombol di bawah untuk mulai mengundi pemenang
-                </p>
-              )}
-            </div>
-
-            <div className="space-y-2.5">
-              <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={excludePreviousWinners}
-                  onChange={e => setExcludePreviousWinners(e.target.checked)}
-                  className="rounded"
-                />
-                <span>Kecualikan peserta yang sudah menang sebelumnya</span>
-              </label>
-
-              <button
-                onClick={handleDrawRaffle}
-                disabled={isRolling || prizes.length === 0 || raffleTicketPool.length === 0}
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-400 hover:to-orange-400 disabled:opacity-50 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-lg"
-              >
-                <RefreshCw className={`w-4 h-4 ${isRolling ? 'animate-spin' : ''}`} />
-                {isRolling ? 'MENGACAK KUPON...' : 'MULAI UNDI SEKARANG'}
-              </button>
-            </div>
-          </div>
-
-          {/* Kolom Kanan: Daftar Pemenang */}
-          <div className="card-3d p-4 space-y-3">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-              <div className="flex items-center gap-2 text-slate-900 font-extrabold text-sm">
-                <Trophy className="w-4 h-4 text-amber-500" />
-                <span>Daftar Pemenang ({winners.length})</span>
-              </div>
-            </div>
-
-            <div className="space-y-2 max-h-96 overflow-y-auto">
-              {winners.length === 0 ? (
-                <p className="text-xs text-slate-400 text-center py-6">Belum ada pemenang yang diundi.</p>
-              ) : (
-                winners.map((w, idx) => (
-                  <div key={w.id} className="p-3 rounded-xl bg-amber-50/70 border border-amber-200 flex items-start justify-between gap-2">
+          {/* Daftar Riwayat Pemenang Undian */}
+          <div className="card-3d p-4 space-y-2.5">
+            <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+              <History className="w-4 h-4 text-amber-600" /> Riwayat Pemenang Undian ({winners.length})
+            </h3>
+            {winners.length === 0 ? (
+              <p className="text-xs text-slate-400 py-3 text-center">Belum ada pemenang yang diundi.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 text-xs">
+                {winners.map((w, i) => (
+                  <div key={w.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2">
                     <div>
-                      <span className="inline-block text-[10px] font-extrabold px-2 py-0.5 rounded bg-purple-600 text-white mb-1">
-                        #{winners.length - idx} • {w.prizeName}
+                      <span className="font-extrabold text-slate-900">
+                        #{i + 1} {w.customerName}
                       </span>
-                      <p className="text-xs font-extrabold text-slate-900">{w.customerName}</p>
-                      <p className="text-[11px] font-bold text-slate-600">{w.customerPhone}</p>
-                      <p className="text-[10px] text-slate-400 mt-0.5">Kupon: {w.ticketId} • {w.drawnAt}</p>
+                      <span className="text-slate-500 ml-2">({w.customerPhone})</span>
+                      <span className="block text-[11px] text-slate-400">
+                        Tiket: {w.ticketId} • {w.drawnAt}
+                      </span>
                     </div>
-                    <button
-                      onClick={() => handleDeleteWinner(w.id)}
-                      className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-100"
-                      title="Hapus Pemenang"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    <span className="px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 font-extrabold">
+                      {w.prizeName}
+                    </span>
                   </div>
-                ))
-              )}
-            </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
-      ) : viewMode === 'nota' ? (
-        /* =====================================================================
-           MODE 1: REKAP PER NOTA + KUPON MANUAL (BISA 1 NAMA ATAU PECAH NAMA)
-           ===================================================================== */
-        <div className="space-y-4">
-          <div className="card-3d overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="bg-gradient-to-r from-slate-900 to-slate-800 text-white">
-                  <tr>
-                    <th className="p-3">Nota & Waktu</th>
-                    <th className="p-3">Nama Pelanggan</th>
-                    <th className="p-3">No. Telepon / WA</th>
-                    <th className="p-3 text-right">Belanja</th>
-                    <th className="p-3 text-center">Kupon Didapat</th>
-                    <th className="p-3 text-center">Edit Nama & HP</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {couponTransactions.length === 0 ? (
-                    <tr>
-                      <td colSpan="6" className="p-6 text-center text-slate-400">
-                        Belum ada transaksi yang mendapatkan kupon undian pada filter ini.
-                      </td>
-                    </tr>
-                  ) : (
-                    couponTransactions.map(tx => {
-                      const isEditing = editingId === tx.id;
-                      const splits = Array.isArray(tx.couponSplits) ? tx.couponSplits : [];
-                      const effectiveCouponCount = isEditing ? Number(editForm.couponCount || 0) : Number(tx.couponCount || 0);
+      ) : (
+        <>
+          {/* Kartu Statistik Kupon Undian (Kunci Mati) */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div
+              className="bg-gradient-to-br from-amber-500 via-amber-600 to-orange-600 text-white p-4 rounded-2xl border-b-4 border-amber-800"
+              style={{ boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.35), 0 12px 24px -6px rgba(217,119,6,0.4)' }}
+            >
+              <div className="flex items-center justify-between text-xs font-bold opacity-90">
+                <span>Total {settings.couponName || 'Kupon Undian'}</span>
+                <Ticket className="w-4 h-4" />
+              </div>
+              <p className="text-xl sm:text-2xl font-extrabold mt-2">{stats.totalKupon} Kupon</p>
+            </div>
 
-                      return (
-                        <React.Fragment key={tx.id}>
-                          <tr className="hover:bg-amber-50/40">
+            <div className="card-3d p-4">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
+                <span>Nota Dapat Kupon</span>
+                <Users className="w-4 h-4 text-blue-600" />
+              </div>
+              <p className="text-lg sm:text-xl font-extrabold text-slate-900 mt-2">{stats.totalNota} Nota</p>
+            </div>
+
+            <div className="card-3d p-4">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
+                <span>Data Peserta Lengkap</span>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+              </div>
+              <p className="text-lg sm:text-xl font-extrabold text-emerald-700 mt-2">{stats.lengkap} Nota</p>
+            </div>
+
+            <div className="card-3d p-4">
+              <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
+                <span>Belum Isi Nama/HP</span>
+                <AlertCircle className="w-4 h-4 text-rose-500" />
+              </div>
+              <p className="text-lg sm:text-xl font-extrabold text-rose-600 mt-2">{stats.belumLengkap} Nota</p>
+            </div>
+          </div>
+
+          {/* Filter, Mode Tampilan & Export PDF (Kunci Mati) */}
+          <div className="card-3d p-3.5 space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2.5 justify-between">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  value={keyword}
+                  onChange={e => setKeyword(e.target.value)}
+                  placeholder="Cari nama peserta, nomor telepon, atau ID nota..."
+                  className="input-3d w-full pl-9 pr-3 py-2 text-xs font-semibold"
+                />
+              </div>
+              <button
+                onClick={handleExportPDF}
+                disabled={couponTransactions.length === 0}
+                className="btn-3d-rose flex items-center justify-center gap-2 px-4 py-2 text-xs"
+              >
+                <FileDown className="w-4 h-4" /> Cetak PDF Kupon ({stats.totalKupon})
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {[
+                { id: 'all', label: 'Semua' },
+                { id: 'today', label: 'Hari Ini' },
+                { id: 'month', label: 'Bulan Ini' },
+                { id: 'custom', label: 'Tanggal' }
+              ].map(tab => (
+                <button
+                  key={tab.id}
+                  onClick={() => setDateFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold border-b-2 transition ${
+                    dateFilter === tab.id
+                      ? 'bg-slate-900 text-white border-slate-950'
+                      : 'bg-slate-100 text-slate-600 border-slate-200'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+
+              <select
+                value={statusFilter}
+                onChange={e => setStatusFilter(e.target.value)}
+                className="input-3d px-2.5 py-1.5 text-xs bg-white font-bold"
+              >
+                <option value="ALL">Semua Status Data</option>
+                <option value="INCOMPLETE">Belum Isi Nama / No. HP</option>
+                <option value="COMPLETE">Sudah Lengkap</option>
+              </select>
+
+              <div className="ml-auto flex rounded-xl overflow-hidden border border-slate-200">
+                <button
+                  onClick={() => setViewMode('nota')}
+                  className={`px-3 py-1.5 text-xs font-bold ${
+                    viewMode === 'nota' ? 'bg-amber-500 text-white' : 'bg-white text-slate-600'
+                  }`}
+                >
+                  Per Nota (Edit Nama/HP)
+                </button>
+                <button
+                  onClick={() => setViewMode('peserta')}
+                  className={`px-3 py-1.5 text-xs font-bold ${
+                    viewMode === 'peserta' ? 'bg-amber-500 text-white' : 'bg-white text-slate-600'
+                  }`}
+                >
+                  Akumulasi Peserta
+                </button>
+              </div>
+            </div>
+
+            {dateFilter === 'custom' && (
+              <div className="flex items-center gap-2 pt-1">
+                <input type="date" value={startDate} onChange={e => setStartDate(e.target.value)} className="input-3d px-2.5 py-1.5 text-xs" />
+                <span className="text-xs text-slate-400 font-bold">s/d</span>
+                <input type="date" value={endDate} onChange={e => setEndDate(e.target.value)} className="input-3d px-2.5 py-1.5 text-xs" />
+              </div>
+            )}
+          </div>
+
+          {/* Mode 1: Rekap Per Nota */}
+          {viewMode === 'nota' ? (
+            <div className="card-3d overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead className="bg-gradient-to-r from-slate-900 to-slate-800 text-white">
+                    <tr>
+                      <th className="p-3">Nota & Waktu</th>
+                      <th className="p-3">Nama Pelanggan</th>
+                      <th className="p-3">No. Telepon / WA</th>
+                      <th className="p-3 text-right">Belanja</th>
+                      <th className="p-3 text-center">Kupon Didapat</th>
+                      <th className="p-3 text-center">Edit Nama & HP</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {couponTransactions.length === 0 ? (
+                      <tr>
+                        <td colSpan="6" className="p-6 text-center text-slate-400">
+                          Belum ada transaksi yang mendapatkan kupon undian pada filter ini.
+                        </td>
+                      </tr>
+                    ) : (
+                      couponTransactions.map(tx => {
+                        const isEditing = editingId === tx.id;
+                        const txAlloc = allocations[tx.id];
+                        const hasMultiAlloc = Array.isArray(txAlloc) && txAlloc.length > 1;
+
+                        return (
+                          <tr key={tx.id} className="hover:bg-amber-50/40">
                             <td className="p-3 whitespace-nowrap">
                               <span className="font-extrabold text-slate-800 block">{tx.id}</span>
                               <span className="text-[11px] text-slate-500">{tx.date} • {tx.time}</span>
@@ -861,18 +1175,16 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
                                     type="text"
                                     value={editForm.customerName}
                                     onChange={e => setEditForm({ ...editForm, customerName: e.target.value })}
-                                    placeholder="Nama pelanggan utama..."
+                                    placeholder="Nama pelanggan..."
                                     className="w-full bg-transparent text-xs font-bold focus:outline-none"
                                   />
                                 </div>
-                              ) : splits.length > 0 ? (
-                                <div className="space-y-1">
-                                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded bg-indigo-100 text-indigo-800">
-                                    <Split className="w-3 h-3" /> {splits.length} Nama Peserta
-                                  </span>
-                                  {splits.map((s, i) => (
-                                    <div key={i} className="text-xs font-extrabold text-slate-900">
-                                      • {s.name || '(Tanpa Nama)'} <span className="text-amber-700 font-bold">({s.count} kupon)</span>
+                              ) : hasMultiAlloc ? (
+                                <div className="space-y-0.5">
+                                  {txAlloc.map((a, idx) => (
+                                    <div key={idx} className="text-[11px] font-bold text-slate-800">
+                                      {a.name || '(Belum diisi)'}{' '}
+                                      <span className="text-amber-700 font-extrabold">({a.count} kupon)</span>
                                     </div>
                                   ))}
                                 </div>
@@ -895,11 +1207,11 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
                                     className="w-full bg-transparent text-xs font-bold focus:outline-none"
                                   />
                                 </div>
-                              ) : splits.length > 0 ? (
-                                <div className="space-y-1 pt-4">
-                                  {splits.map((s, i) => (
-                                    <div key={i} className="text-xs font-bold text-slate-700">
-                                      {s.phone || '-'}
+                              ) : hasMultiAlloc ? (
+                                <div className="space-y-0.5">
+                                  {txAlloc.map((a, idx) => (
+                                    <div key={idx} className="text-[11px] font-semibold text-slate-600">
+                                      {a.phone || '-'}
                                     </div>
                                   ))}
                                 </div>
@@ -934,16 +1246,6 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
                             <td className="p-3 text-center whitespace-nowrap">
                               {isEditing ? (
                                 <div className="inline-flex items-center gap-1.5">
-                                  {effectiveCouponCount > 1 && (
-                                    <button
-                                      type="button"
-                                      onClick={addSplitRow}
-                                      className="px-2 py-1.5 rounded-lg bg-indigo-100 text-indigo-800 border border-indigo-300 font-bold flex items-center gap-1 hover:bg-indigo-200"
-                                      title="Bagi kupon ke beberapa nama berbeda"
-                                    >
-                                      <Split className="w-3.5 h-3.5" /> + Bagi Nama
-                                    </button>
-                                  )}
                                   <button
                                     onClick={() => saveEdit(tx)}
                                     className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-bold flex items-center gap-1 hover:bg-emerald-700 shadow"
@@ -966,6 +1268,16 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
                                   >
                                     <Pencil className="w-3 h-3" /> Edit Nama/HP
                                   </button>
+                                  {Number(tx.couponCount || 0) > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openAllocation(tx)}
+                                      className="px-2 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold inline-flex items-center gap-1"
+                                      title="Atur 1 nama atau beberapa nama pada nota ini"
+                                    >
+                                      <Split className="w-3 h-3" /> Multi-Nama
+                                    </button>
+                                  )}
                                   {isAdmin && (
                                     <button
                                       onClick={() => handleDeleteTx(tx)}
@@ -979,255 +1291,55 @@ export default function KuponView({ transactions, settings, actions, isAdmin }) 
                               )}
                             </td>
                           </tr>
-
-                          {/* Baris Pecah Nama (Jika Nota Mendapat Beberapa Kupon & Dipecah ke Beberapa Nama) */}
-                          {isEditing && editForm.couponSplits.length > 0 && (
-                            <tr className="bg-indigo-50/70">
-                              <td colSpan="6" className="p-3">
-                                <div className="space-y-2 max-w-3xl">
-                                  <div className="flex items-center justify-between">
-                                    <span className="text-[11px] font-extrabold text-indigo-900">
-                                      Pembagian Kupon ke Beberapa Nama (Total Kupon Nota: {effectiveCouponCount})
-                                    </span>
-                                    <button
-                                      type="button"
-                                      onClick={addSplitRow}
-                                      className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-indigo-600 text-white hover:bg-indigo-700"
-                                    >
-                                      + Tambah Nama Lain
-                                    </button>
-                                  </div>
-                                  {editForm.couponSplits.map((sp, idx) => (
-                                    <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-                                      <input
-                                        type="text"
-                                        value={sp.name}
-                                        onChange={e => updateSplitRow(idx, 'name', e.target.value)}
-                                        placeholder={`Nama penerima kupon #${idx + 1}`}
-                                        className="col-span-5 input-3d px-2.5 py-1.5 text-xs font-bold bg-white"
-                                      />
-                                      <input
-                                        type="tel"
-                                        value={sp.phone}
-                                        onChange={e => updateSplitRow(idx, 'phone', e.target.value)}
-                                        placeholder="No. HP / WA"
-                                        className="col-span-4 input-3d px-2.5 py-1.5 text-xs font-bold bg-white"
-                                      />
-                                      <input
-                                        type="number"
-                                        min="1"
-                                        max={effectiveCouponCount}
-                                        value={sp.count}
-                                        onChange={e => updateSplitRow(idx, 'count', e.target.value)}
-                                        className="col-span-2 input-3d px-2 py-1.5 text-xs font-extrabold text-center bg-white"
-                                        title="Jumlah kupon"
-                                      />
-                                      <button
-                                        type="button"
-                                        onClick={() => removeSplitRow(idx)}
-                                        className="col-span-1 p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200 flex justify-center"
-                                      >
-                                        <Trash2 className="w-3.5 h-3.5" />
-                                      </button>
-                                    </div>
-                                  ))}
-                                </div>
-                              </td>
-                            </tr>
-                          )}
-                        </React.Fragment>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Tabel Daftar Kupon Manual (Jika Ada) */}
-          {filteredManualCoupons.length > 0 && (
-            <div className="card-3d overflow-hidden">
-              <div className="bg-amber-600 text-white px-3.5 py-2 text-xs font-extrabold flex items-center justify-between">
-                <span>Daftar Kupon Manual ({filteredManualCoupons.length} Data)</span>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
               </div>
+            </div>
+          ) : (
+            /* Mode 2: Rekap Akumulasi Total Kupon Per Peserta (Kunci Mati) */
+            <div className="card-3d overflow-hidden">
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse text-xs">
-                  <thead className="bg-amber-50 text-amber-950 border-b border-amber-200">
+                  <thead className="bg-gradient-to-r from-amber-600 to-orange-600 text-white">
                     <tr>
-                      <th className="p-3">Kode Kupon Manual</th>
+                      <th className="p-3">No</th>
                       <th className="p-3">Nama Peserta</th>
                       <th className="p-3">No. Telepon</th>
-                      <th className="p-3">Keterangan</th>
-                      <th className="p-3 text-center">Jumlah Kupon</th>
-                      <th className="p-3 text-center">Aksi</th>
+                      <th className="p-3 text-center">Jumlah Transaksi</th>
+                      <th className="p-3 text-right">Total Belanja</th>
+                      <th className="p-3 text-center">Total Kupon Undian</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredManualCoupons.map(m => (
-                      <tr key={m.id} className="hover:bg-amber-50/40">
-                        <td className="p-3 font-extrabold text-slate-800">
-                          {m.code}
-                          <span className="block text-[10px] font-normal text-slate-500">{m.date}</span>
-                        </td>
-                        <td className="p-3 font-extrabold text-slate-900">{m.customerName || '(Belum diisi)'}</td>
-                        <td className="p-3 font-bold text-slate-700">{m.customerPhone || '(Belum diisi)'}</td>
-                        <td className="p-3 text-slate-600">{m.note || '-'}</td>
-                        <td className="p-3 text-center">
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 text-amber-900 font-extrabold">
-                            <Ticket className="w-3.5 h-3.5 text-amber-600" /> {m.couponCount} Kupon
-                          </span>
-                        </td>
-                        <td className="p-3 text-center">
-                          <button
-                            onClick={() => handleDeleteManualCoupon(m.id)}
-                            className="p-1.5 rounded-lg bg-rose-100 text-rose-700 hover:bg-rose-200"
-                            title="Hapus Kupon Manual"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </td>
+                    {groupedParticipants.length === 0 ? (
+                      <tr>
+                        <td colSpan="6" className="p-6 text-center text-slate-400">Belum ada data peserta undian.</td>
                       </tr>
-                    ))}
+                    ) : (
+                      groupedParticipants.map((p, idx) => (
+                        <tr key={p.key} className="hover:bg-amber-50/40">
+                          <td className="p-3 font-bold text-slate-500">{idx + 1}</td>
+                          <td className="p-3 font-extrabold text-slate-900">{p.customerName}</td>
+                          <td className="p-3 font-bold text-slate-700">{p.customerPhone}</td>
+                          <td className="p-3 text-center font-semibold">{p.notaCount} Nota</td>
+                          <td className="p-3 text-right font-bold">{formatRupiah(p.totalBelanja)}</td>
+                          <td className="p-3 text-center">
+                            <span className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-100 text-amber-900 font-extrabold">
+                              <Ticket className="w-3.5 h-3.5 text-amber-600" /> {p.totalKupon} Kupon
+                            </span>
+                          </td>
+                        </tr>
+                      ))
+                    )}
                   </tbody>
                 </table>
               </div>
             </div>
           )}
-        </div>
-      ) : (
-        /* =====================================================================
-           MODE 2: REKAP AKUMULASI TOTAL KUPON PER PESERTA
-           ===================================================================== */
-        <div className="card-3d overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-gradient-to-r from-amber-600 to-orange-600 text-white">
-                <tr>
-                  <th className="p-3">No</th>
-                  <th className="p-3">Nama Peserta</th>
-                  <th className="p-3">No. Telepon</th>
-                  <th className="p-3 text-center">Jumlah Transaksi</th>
-                  <th className="p-3 text-right">Total Belanja</th>
-                  <th className="p-3 text-center">Total Kupon Undian</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {groupedParticipants.length === 0 ? (
-                  <tr>
-                    <td colSpan="6" className="p-6 text-center text-slate-400">Belum ada data peserta undian.</td>
-                  </tr>
-                ) : (
-                  groupedParticipants.map((p, idx) => (
-                    <tr key={p.key} className="hover:bg-amber-50/40">
-                      <td className="p-3 font-bold text-slate-500">{idx + 1}</td>
-                      <td className="p-3 font-extrabold text-slate-900">{p.customerName}</td>
-                      <td className="p-3 font-bold text-slate-700">{p.customerPhone}</td>
-                      <td className="p-3 text-center font-semibold">{p.notaCount} Nota</td>
-                      <td className="p-3 text-right font-bold">{formatRupiah(p.totalBelanja)}</td>
-                      <td className="p-3 text-center">
-                        <span className="inline-flex items-center gap-1 px-3 py-1 rounded-xl bg-amber-100 text-amber-900 font-extrabold">
-                          <Ticket className="w-3.5 h-3.5 text-amber-600" /> {p.totalKupon} Kupon
-                        </span>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          MODAL INPUT KUPON MANUAL
-         ===================================================================== */}
-      {showManualModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-2.5">
-              <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
-                <Ticket className="w-4 h-4 text-amber-600" /> Input Kupon Undian Manual
-              </h3>
-              <button onClick={() => setShowManualModal(false)} className="p-1 rounded-lg bg-slate-100 text-slate-600">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleAddManualCoupon} className="space-y-3 text-xs">
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Nomor / Kode Kupon Manual (Opsional)</label>
-                <input
-                  type="text"
-                  value={manualForm.code}
-                  onChange={e => setManualForm({ ...manualForm, code: e.target.value })}
-                  placeholder="Kosongkan untuk nomor otomatis..."
-                  className="input-3d w-full px-3 py-2 font-semibold"
-                />
-              </div>
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Nama Peserta *</label>
-                <input
-                  type="text"
-                  required
-                  value={manualForm.customerName}
-                  onChange={e => setManualForm({ ...manualForm, customerName: e.target.value })}
-                  placeholder="Nama lengkap peserta..."
-                  className="input-3d w-full px-3 py-2 font-bold"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">No. Telepon / WA *</label>
-                  <input
-                    type="tel"
-                    required
-                    value={manualForm.customerPhone}
-                    onChange={e => setManualForm({ ...manualForm, customerPhone: e.target.value })}
-                    placeholder="08xxxxxxxxxx"
-                    className="input-3d w-full px-3 py-2 font-bold"
-                  />
-                </div>
-                <div>
-                  <label className="font-bold text-slate-700 block mb-1">Jumlah Kupon</label>
-                  <input
-                    type="number"
-                    min="1"
-                    required
-                    value={manualForm.couponCount}
-                    onChange={e => setManualForm({ ...manualForm, couponCount: e.target.value })}
-                    className="input-3d w-full px-3 py-2 font-extrabold text-center"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="font-bold text-slate-700 block mb-1">Keterangan (Opsional)</label>
-                <input
-                  type="text"
-                  value={manualForm.note}
-                  onChange={e => setManualForm({ ...manualForm, note: e.target.value })}
-                  placeholder="Contoh: Kupon fisik buku #012"
-                  className="input-3d w-full px-3 py-2 font-semibold"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowManualModal(false)}
-                  className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 font-bold"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold border-b-2 border-amber-700"
-                >
-                  Simpan Kupon Manual
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        </>
       )}
     </div>
   );

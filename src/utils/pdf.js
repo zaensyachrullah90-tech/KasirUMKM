@@ -14,7 +14,7 @@ function renderOfficialHeader(doc, { storeName, storeAddress, title, metaLines =
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
-  const storeLines = doc.splitTextToSize(storeName, contentWidth);
+  const storeLines = doc.splitTextToSize(String(storeName || 'TOKO UMKM'), contentWidth);
   doc.text(storeLines, marginX, 15);
 
   let y = 15 + storeLines.length * 5.5;
@@ -22,7 +22,7 @@ function renderOfficialHeader(doc, { storeName, storeAddress, title, metaLines =
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(71, 85, 105);
-  const addrLines = doc.splitTextToSize(storeAddress, contentWidth);
+  const addrLines = doc.splitTextToSize(String(storeAddress || 'Kalimantan Selatan'), contentWidth);
   doc.text(addrLines, marginX, y);
   y += addrLines.length * 4.5 + 1.5;
 
@@ -36,7 +36,7 @@ function renderOfficialHeader(doc, { storeName, storeAddress, title, metaLines =
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(15, 23, 42);
-  const titleLines = doc.splitTextToSize(title, contentWidth);
+  const titleLines = doc.splitTextToSize(String(title || ''), contentWidth);
   doc.text(titleLines, marginX, y);
   y += titleLines.length * 5.2 + 1;
 
@@ -44,7 +44,7 @@ function renderOfficialHeader(doc, { storeName, storeAddress, title, metaLines =
   doc.setFontSize(8.5);
   doc.setTextColor(51, 65, 85);
   metaLines.forEach(line => {
-    const wrapped = doc.splitTextToSize(line, contentWidth);
+    const wrapped = doc.splitTextToSize(String(line || ''), contentWidth);
     doc.text(wrapped, marginX, y);
     y += wrapped.length * 4.2;
   });
@@ -61,7 +61,7 @@ function renderAdminSignatureBlock(doc, { storeAddress, date, signatureConfig })
 
   let currentY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : 100) + 12;
 
-  // Pastikan ruang cukup di bagian bawah F4 (minimal 46mm sebelum footer)
+  // Pastikan ruang cukup di bagian bawah F4 (minimal 48mm sebelum footer)
   if (currentY > pageHeight - 48) {
     doc.addPage();
     currentY = 22;
