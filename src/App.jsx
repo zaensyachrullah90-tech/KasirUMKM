@@ -10,15 +10,26 @@ import {
 } from './utils/storage';
 import { MENU_ITEMS } from './config/menuConfig';
 
+const TAB_STORAGE_KEY = 'umkm_pos_active_tab';
+const ADMIN_SESSION_KEY = 'umkm_pos_admin_session';
+
 export default function App() {
   const initial = loadCache();
-  const [activeTab, setActiveTab] = useState(MENU_ITEMS[0].id);
+
+  const [activeTab, setActiveTab] = useState(() => {
+    const savedTab = localStorage.getItem(TAB_STORAGE_KEY);
+    return MENU_ITEMS.some(m => m.id === savedTab) ? savedTab : MENU_ITEMS[0].id;
+  });
+
+  const [isAdmin, setIsAdmin] = useState(() => {
+    return sessionStorage.getItem(ADMIN_SESSION_KEY) === '1';
+  });
+
   const [products, setProducts] = useState(initial.products);
   const [transactions, setTransactions] = useState(initial.transactions);
   const [settings, setSettings] = useState(initial.settings);
   const [syncQueue, setSyncQueue] = useState(initial.queue);
   const [syncing, setSyncing] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
 
   const isSyncingRef = useRef(false);
   const mutationLockUntilRef = useRef(0);
@@ -28,6 +39,10 @@ export default function App() {
   useEffect(() => {
     latestStateRef.current = { products, transactions, settings, isAdmin };
   }, [products, transactions, settings, isAdmin]);
+
+  useEffect(() => {
+    localStorage.setItem(TAB_STORAGE_KEY, activeTab);
+  }, [activeTab]);
 
   const lockMutation = (ms = 6000) => {
     mutationLockUntilRef.current = Date.now() + ms;
@@ -123,8 +138,10 @@ export default function App() {
   const handleSetIsAdmin = useCallback((nextAdminState) => {
     setIsAdmin(nextAdminState);
     if (nextAdminState) {
+      sessionStorage.setItem(ADMIN_SESSION_KEY, '1');
       backgroundSync(true, true);
     } else {
+      sessionStorage.removeItem(ADMIN_SESSION_KEY);
       setProducts(prev => {
         const sanitized = prev.map(({ costPrice, ...rest }) => rest);
         saveCache('PRODUCTS', sanitized);

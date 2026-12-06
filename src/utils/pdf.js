@@ -141,14 +141,70 @@ export function exportSalesReportPDF(transactions = [], settings = {}, filterLab
   doc.save(`Laporan_Penjualan_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
 }
 
-/**
- * Cetak Laporan Resmi Data Barang & Inventaris
- * @param {Array} enrichedProducts - Daftar produk lengkap dengan soldQty, soldRevenue, unitProfit, totalProfit
- * @param {Object} settings - Pengaturan toko
- * @param {Boolean} isAdmin - Status kunci admin (Harga Modal & Keuntungan HANYA tampil jika true)
- * @param {'detailed' | 'summary'} mode - 'detailed' (Rincian Lengkap Semua Barang) | 'summary' (Hanya Total / Rekap Lengkap)
- * @param {String} filterKeyword - Kata kunci pencarian jika sedang difilter
- */
+export function exportCouponReportPDF(couponItems = [], settings = {}, filterLabel = 'Semua Waktu') {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const { date, time } = getWitaDateTime();
+  const storeName = (settings.storeName || 'TOKO UMKM').toUpperCase();
+  const storeAddress = settings.storeAddress || 'Kalimantan Selatan';
+  const couponTitle = (settings.couponName || 'KUPON UNDIAN').toUpperCase();
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.text(storeName, 14, 15);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.text(storeAddress, 14, 20);
+
+  doc.setLineWidth(0.6);
+  doc.line(14, 23, 196, 23);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(`LAPORAN DATA PESERTA & ${couponTitle}`, 14, 30);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.text(`Periode Filter : ${filterLabel}`, 14, 35);
+  doc.text(`Waktu Cetak    : ${date} ${time}`, 14, 39.5);
+
+  const totalCoupons = couponItems.reduce(
+    (sum, item) => sum + Number(item.couponCount ?? 1),
+    0
+  );
+  const totalBelanja = couponItems.reduce(
+    (sum, item) => sum + Number(item.total || 0),
+    0
+  );
+
+  autoTable(doc, {
+    startY: 44,
+    head: [['No', 'No. Nota / Kupon', 'Tanggal & Jam', 'Nama Pelanggan', 'No. HP / WA', 'Total Belanja', 'Kupon']],
+    body: couponItems.map((item, idx) => [
+      idx + 1,
+      item.couponCode || item.code || item.txId || item.id || '-',
+      `${item.date || '-'}\n${item.time || ''}`,
+      item.customerName || 'Pelanggan Umum',
+      item.customerPhone || '-',
+      formatRupiah(item.total || 0),
+      `${Number(item.couponCount ?? 1)} Kupon`
+    ]),
+    foot: [[
+      '', '', '', `TOTAL (${couponItems.length} Data)`, '',
+      formatRupiah(totalBelanja),
+      `${totalCoupons} Kupon`
+    ]],
+    styles: { fontSize: 8, cellPadding: 2.2 },
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
+    footStyles: { fillColor: [254, 243, 199], textColor: [120, 53, 15], fontStyle: 'bold' },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      5: { halign: 'right' },
+      6: { halign: 'center', fontStyle: 'bold' }
+    }
+  });
+
+  doc.save(`Laporan_Kupon_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
+}
+
 export function exportInventoryPDF(
   enrichedProducts = [],
   settings = {},
@@ -169,7 +225,6 @@ export function exportInventoryPDF(
   const storeName = (settings.storeName || 'TOKO UMKM').toUpperCase();
   const storeAddress = settings.storeAddress || 'Kalimantan Selatan';
 
-  // Kop Laporan Resmi
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
@@ -186,7 +241,6 @@ export function exportInventoryPDF(
   doc.setLineWidth(0.2);
   doc.line(14, 24.2, pageWidth - 14, 24.2);
 
-  // Judul & Metadata Dokumen
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
   doc.setTextColor(15, 23, 42);
@@ -215,7 +269,6 @@ export function exportInventoryPDF(
     45.5
   );
 
-  // Hitung Agregat Lengkap
   const totals = enrichedProducts.reduce(
     (acc, p) => {
       const sisaStok = Number(p.stock ?? 0);
@@ -256,13 +309,12 @@ export function exportInventoryPDF(
   let currentY = 50;
 
   if (!isDetailed) {
-    // MODE: HANYA TOTAL / REKAPITULASI LENGKAP
     const summaryRows = [
       ['1', 'Total Jenis / Item Barang Terdaftar', `${totals.jenisBarang} Jenis Barang`, 'Jumlah varian produk aktif'],
       ['2', 'Total Keseluruhan Barang (Stok Awal)', `${totals.stokAwal} Pcs`, 'Akumulasi barang terjual + sisa stok'],
       ['3', 'Total Barang Terjual', `${totals.terjual} Pcs`, 'Total kuantitas keluar dari transaksi'],
       ['4', 'Total Sisa Barang Belum Terjual', `${totals.sisaStok} Pcs`, 'Stok fisik tersedia saat ini'],
-      ['5', 'Total Nilai Penjualan Barang', formatRupiah(totals.omzetTerjual), 'Pendapatan kotor/bersih dari barang terjual'],
+      ['5', 'Total Nilai Penjualan Barang', formatRupiah(totals.omzetTerjual), 'Pendapatan dari barang terjual'],
       ['6', 'Potensi Nilai Jual Sisa Stok', formatRupiah(totals.nilaiJualSisaStok), 'Estimasi omzet jika seluruh sisa stok terjual']
     ];
 
@@ -305,7 +357,6 @@ export function exportInventoryPDF(
 
     currentY = doc.lastAutoTable.finalY + 12;
   } else {
-    // MODE: RINCIAN LENGKAP SETIAP BARANG + BARIS TOTAL KESELURUHAN
     const headCols = isAdmin
       ? [[
           'No',
@@ -434,7 +485,6 @@ export function exportInventoryPDF(
     currentY = doc.lastAutoTable.finalY + 10;
   }
 
-  // Blok Pengesahan Resmi
   if (currentY > pageHeight - 38) {
     doc.addPage();
     currentY = 20;

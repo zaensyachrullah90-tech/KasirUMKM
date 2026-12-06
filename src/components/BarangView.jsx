@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package, Plus, Search, Pencil, Trash2, Check, X,
   Lock, Unlock, TrendingUp, TrendingDown, Layers,
@@ -11,6 +11,8 @@ import {
   ADMIN_CODE
 } from '../utils/storage';
 import { exportInventoryPDF } from '../utils/pdf';
+
+const BARANG_DRAFT_KEY = 'umkm_pos_barang_draft';
 
 function RupiahInput({ value, onChange, placeholder = '0', className = '' }) {
   const displayValue = value === '' || value === null || value === undefined
@@ -47,18 +49,28 @@ export default function BarangView({
   isAdmin = false,
   setIsAdmin
 }) {
-  const [search, setSearch] = useState('');
-  const [pdfMode, setPdfMode] = useState('detailed'); // 'detailed' | 'summary'
+  const savedDraft = useMemo(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(BARANG_DRAFT_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  }, []);
+
+  const [search, setSearch] = useState(savedDraft.search || '');
+  const [pdfMode, setPdfMode] = useState(savedDraft.pdfMode || 'detailed');
   const [adminInput, setAdminInput] = useState('');
   const [authError, setAuthError] = useState('');
 
-  const [newForm, setNewForm] = useState({
-    name: '',
-    category: 'Umum',
-    costPrice: '',
-    price: '',
-    stock: ''
-  });
+  const [newForm, setNewForm] = useState(
+    savedDraft.newForm || {
+      name: '',
+      category: 'Umum',
+      costPrice: '',
+      price: '',
+      stock: ''
+    }
+  );
 
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({
@@ -69,7 +81,13 @@ export default function BarangView({
     stock: 0
   });
 
-  // Hitung Barang Terjual, Total Harga Terjual, dan Keuntungan tiap item dari riwayat transaksi
+  useEffect(() => {
+    sessionStorage.setItem(
+      BARANG_DRAFT_KEY,
+      JSON.stringify({ search, pdfMode, newForm })
+    );
+  }, [search, pdfMode, newForm]);
+
   const itemSalesMap = useMemo(() => {
     const byId = {};
     const byName = {};
@@ -233,7 +251,6 @@ export default function BarangView({
 
   return (
     <div className="space-y-4 pb-6">
-      {/* Bar Status Keamanan Admin */}
       {isAdmin ? (
         <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-bold">
@@ -280,7 +297,6 @@ export default function BarangView({
         </div>
       )}
 
-      {/* Ringkasan Inventaris & Penjualan Per Barang */}
       <div className={`grid grid-cols-2 ${isAdmin ? 'lg:grid-cols-5' : 'lg:grid-cols-4'} gap-3`}>
         <div className="card-3d p-3.5">
           <div className="flex items-center justify-between text-slate-500 text-xs font-bold">
@@ -345,7 +361,6 @@ export default function BarangView({
         )}
       </div>
 
-      {/* Form Tambah Barang (Hanya Muncul Saat Mode Admin Aktif) */}
       {isAdmin && (
         <form onSubmit={handleAddProduct} className="card-3d p-4 space-y-3">
           <div className="flex items-center justify-between flex-wrap gap-2">
@@ -422,7 +437,6 @@ export default function BarangView({
         </form>
       )}
 
-      {/* Bar Pencarian & Pilihan Cetak Laporan Resmi PDF */}
       <div className="card-3d p-3 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
         <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
@@ -468,7 +482,6 @@ export default function BarangView({
         </div>
       </div>
 
-      {/* Tabel Data Barang */}
       <div className="card-3d overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
