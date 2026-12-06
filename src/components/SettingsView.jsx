@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Database, Save, RefreshCw, Gift, Percent,
   Lock, Unlock, Eye, EyeOff, ShieldCheck,
@@ -56,6 +56,13 @@ export default function SettingsView({
   const [statusMsg, setStatusMsg] = useState('');
   const fileInputRef = useRef(null);
 
+  useEffect(() => {
+    setFormSettings(prev => ({
+      ...prev,
+      ...settings
+    }));
+  }, [settings]);
+
   const showToast = (msg) => {
     setStatusMsg(msg);
     setTimeout(() => setStatusMsg(''), 4000);
@@ -82,7 +89,7 @@ export default function SettingsView({
           <div>
             <h2 className="text-base font-extrabold text-slate-900">Area Khusus Admin</h2>
             <p className="text-xs text-slate-500 mt-1">
-              Masukkan kode akses admin untuk mengelola nama toko, database, backup, dan promo.
+              Masukkan kode akses admin untuk mengelola nama toko, database pusat, backup, dan promo.
             </p>
           </div>
 
@@ -126,8 +133,8 @@ export default function SettingsView({
     const ssId = extractSpreadsheetId(formSettings.spreadsheetUrl);
     const updated = { ...formSettings, spreadsheetId: ssId };
     setFormSettings(updated);
-    actions.saveSettings(updated);
-    showToast('Nama toko & pengaturan tersimpan otomatis!');
+    await actions.saveSettings(updated);
+    showToast('Pengaturan tersimpan & otomatis berlaku di semua perangkat!');
   };
 
   const handleSwitchSpreadsheet = async () => {
@@ -139,10 +146,9 @@ export default function SettingsView({
     const updated = { ...formSettings, spreadsheetId: ssId };
     setFormSettings(updated);
     const ok = await actions.connectSpreadsheet(updated);
-    showToast(ok ? 'Spreadsheet baru terhubung & tab otomatis dibuat!' : 'Gagal terhubung. Cek izin akses Spreadsheet.');
+    showToast(ok ? 'Database pusat terhubung untuk semua device!' : 'Gagal terhubung. Cek izin akses Spreadsheet.');
   };
 
-  // Backup seluruh database ke file JSON
   const handleDownloadBackup = () => {
     const { date, time } = getWitaDateTime();
     const backupPayload = {
@@ -162,7 +168,6 @@ export default function SettingsView({
     showToast('File backup database berhasil diunduh!');
   };
 
-  // Restore / Import seluruh database dari file JSON
   const handleRestoreFile = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -181,7 +186,7 @@ export default function SettingsView({
         if (parsed.settings) {
           setFormSettings(prev => ({ ...prev, ...parsed.settings }));
         }
-        showToast('Database berhasil dipulihkan & disinkronkan ke Spreadsheet!');
+        showToast('Database berhasil dipulihkan ke semua device!');
       } catch (err) {
         showToast('Gagal membaca file backup JSON.');
       }
@@ -192,7 +197,7 @@ export default function SettingsView({
 
   const handleForcePushAll = async () => {
     await actions.pushFullDatabase();
-    showToast('Seluruh database lokal berhasil dikirim & diperbarui ke Google Spreadsheet!');
+    showToast('Seluruh database lokal berhasil diperbarui ke Spreadsheet pusat!');
   };
 
   const handleClearTransactions = async () => {
@@ -203,11 +208,10 @@ export default function SettingsView({
 
   return (
     <div className="space-y-4 pb-8">
-      {/* Bar Status Mode Admin */}
       <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-bold">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>Mode Admin Aktif (CRUD Database Penuh)</span>
+          <span>Mode Admin Aktif (1 Database Pusat Semua Device)</span>
         </div>
         <button
           onClick={() => setIsAdmin(false)}
@@ -223,10 +227,9 @@ export default function SettingsView({
         </div>
       )}
 
-      {/* 1. Identitas Toko & Database Google Spreadsheet */}
       <div className="card-3d p-4 space-y-3">
         <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
-          <Database className="w-4 h-4 text-emerald-600" /> Identitas Toko & Database Spreadsheet
+          <Database className="w-4 h-4 text-emerald-600" /> Identitas Toko & Database Pusat (Semua Device)
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>
@@ -258,7 +261,9 @@ export default function SettingsView({
             />
           </div>
           <div className="sm:col-span-2">
-            <label className="block font-bold text-slate-600 mb-1">Link Google Spreadsheet (Bisa diganti kapan saja)</label>
+            <label className="block font-bold text-slate-600 mb-1">
+              Link Google Spreadsheet Pusat (Cukup setting 1x, otomatis aktif di semua HP & Laptop)
+            </label>
             <div className="flex flex-col sm:flex-row gap-2">
               <input
                 type="text"
@@ -278,13 +283,14 @@ export default function SettingsView({
               </button>
             </div>
             {formSettings.spreadsheetId && (
-              <p className="text-[11px] text-slate-400 mt-1">ID Aktif: {formSettings.spreadsheetId}</p>
+              <p className="text-[11px] text-emerald-700 font-semibold mt-1">
+                ID Pusat Aktif: {formSettings.spreadsheetId}
+              </p>
             )}
           </div>
         </div>
       </div>
 
-      {/* 2. Diskon & Hadiah Minimal Belanja */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div className="card-3d p-4 space-y-3 text-xs">
           <div className="flex items-center justify-between">
@@ -379,7 +385,6 @@ export default function SettingsView({
         <Save className="w-4 h-4" /> Simpan Nama Toko & Pengaturan
       </button>
 
-      {/* 3. Backup, Restore & Manajemen Database Keseluruhan */}
       <div className="card-3d p-4 space-y-3">
         <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-blue-600" /> Backup, Restore & Sinkronisasi Database Penuh

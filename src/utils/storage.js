@@ -48,13 +48,11 @@ export function getWitaDateTime() {
   };
 }
 
-// Format tampilan uang: Rp 5.000
 export function formatRupiah(num) {
   const n = Math.round(Number(num || 0));
   return `Rp ${n.toLocaleString('id-ID')}`;
 }
 
-// Format pemisah ribuan otomatis saat ketik: 5000 -> "5.000"
 export function formatRibuan(value) {
   if (value === null || value === undefined || value === '') return '';
   const digits = String(value).replace(/\D/g, '');
@@ -64,7 +62,6 @@ export function formatRibuan(value) {
   return num.toLocaleString('id-ID');
 }
 
-// Konversi teks ribuan ke angka: "5.000" -> 5000
 export function parseRibuan(formatted) {
   if (!formatted) return 0;
   const digits = String(formatted).replace(/\D/g, '');
@@ -90,7 +87,7 @@ export const saveCache = (key, data) => {
 };
 
 export async function pushToGas(gasUrl, payload) {
-  if (!gasUrl || !payload.ssId) return false;
+  if (!gasUrl) return false;
   try {
     const res = await fetch(gasUrl, {
       method: 'POST',
@@ -104,13 +101,16 @@ export async function pushToGas(gasUrl, payload) {
   }
 }
 
-export async function pullFromGas(gasUrl, ssId) {
-  if (!gasUrl || !ssId) return null;
+// Otomatis menarik database pusat meskipun device baru belum memiliki ssId lokal
+export async function pullFromGas(gasUrl, ssId = '') {
+  if (!gasUrl) return null;
   try {
-    const url = `${gasUrl}?action=syncAll&ssId=${encodeURIComponent(ssId)}`;
-    const res = await fetch(url);
+    const query = ssId
+      ? `?action=syncAll&ssId=${encodeURIComponent(ssId)}`
+      : `?action=syncAll`;
+    const res = await fetch(`${gasUrl}${query}`);
     const json = await res.json();
-    return json.status === 'success' ? json.data : null;
+    return json.status === 'success' ? json : null;
   } catch (e) {
     return null;
   }
