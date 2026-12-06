@@ -2,6 +2,136 @@ import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatRupiah, getWitaDateTime } from './storage';
 
+// Ukuran standar kertas F4 Indonesia (215 mm x 330 mm)
+const F4_PORTRAIT = [215, 330];
+const F4_LANDSCAPE = [330, 215];
+
+function renderOfficialHeader(doc, { storeName, storeAddress, title, metaLines = [] }) {
+  const marginX = 15;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const contentWidth = pageWidth - marginX * 2;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(14);
+  doc.setTextColor(15, 23, 42);
+  const storeLines = doc.splitTextToSize(storeName, contentWidth);
+  doc.text(storeLines, marginX, 15);
+
+  let y = 15 + storeLines.length * 5.5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(71, 85, 105);
+  const addrLines = doc.splitTextToSize(storeAddress, contentWidth);
+  doc.text(addrLines, marginX, y);
+  y += addrLines.length * 4.5 + 1.5;
+
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.7);
+  doc.line(marginX, y, pageWidth - marginX, y);
+  doc.setLineWidth(0.2);
+  doc.line(marginX, y + 1.2, pageWidth - marginX, y + 1.2);
+  y += 7;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11.5);
+  doc.setTextColor(15, 23, 42);
+  const titleLines = doc.splitTextToSize(title, contentWidth);
+  doc.text(titleLines, marginX, y);
+  y += titleLines.length * 5.2 + 1;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.5);
+  doc.setTextColor(51, 65, 85);
+  metaLines.forEach(line => {
+    const wrapped = doc.splitTextToSize(line, contentWidth);
+    doc.text(wrapped, marginX, y);
+    y += wrapped.length * 4.2;
+  });
+
+  return y + 2;
+}
+
+function renderAdminSignatureBlock(doc, { storeAddress, date, signatureConfig }) {
+  const marginX = 15;
+  const pageWidth = doc.internal.pageSize.getWidth();
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const blockWidth = 78;
+  const signX = pageWidth - marginX - blockWidth;
+
+  let currentY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : 100) + 12;
+
+  // Pastikan ruang cukup di bagian bawah F4 (minimal 46mm sebelum footer)
+  if (currentY > pageHeight - 48) {
+    doc.addPage();
+    currentY = 22;
+  }
+
+  const mengetahuiLabel = (signatureConfig?.mengetahui || 'Koordinator Expo').trim() || 'Koordinator Expo';
+  const signerName = (signatureConfig?.nama || '').trim();
+  const signerRole = (signatureConfig?.jabatan || '').trim();
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(30, 41, 59);
+
+  const locDateLines = doc.splitTextToSize(`${storeAddress}, ${date}`, blockWidth);
+  doc.text(locDateLines, signX, currentY);
+  let y = currentY + locDateLines.length * 4.5;
+
+  doc.text('Mengetahui,', signX, y);
+  y += 4.5;
+
+  doc.setFont('helvetica', 'bold');
+  const mengetahuiLines = doc.splitTextToSize(mengetahuiLabel, blockWidth);
+  doc.text(mengetahuiLines, signX, y);
+  y += mengetahuiLines.length * 4.5 + 16;
+
+  // Garis / Nama Penandatangan
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  if (signerName) {
+    const nameLines = doc.splitTextToSize(signerName, blockWidth);
+    doc.text(nameLines, signX, y);
+    const nameWidth = Math.min(blockWidth, Math.max(42, doc.getTextWidth(nameLines[0])));
+    doc.setLineWidth(0.35);
+    doc.line(signX, y + 1.2, signX + nameWidth, y + 1.2);
+    y += nameLines.length * 4.5 + 1.5;
+  } else {
+    doc.text('( ........................................... )', signX, y);
+    y += 5;
+  }
+
+  // Jabatan di bawah nama
+  if (signerRole) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(71, 85, 105);
+    const roleLines = doc.splitTextToSize(signerRole, blockWidth);
+    doc.text(roleLines, signX, y);
+  }
+}
+
+function renderDocumentFooter(doc, { storeName, date, time }) {
+  const marginX = 15;
+  const pageCount = doc.internal.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i++) {
+    doc.setPage(i);
+    const pageWidth = doc.internal.pageSize.getWidth();
+    const pageHeight = doc.internal.pageSize.getHeight();
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      `Dokumen resmi dicetak oleh sistem ${storeName} pada ${date} ${time} (F4)`,
+      marginX,
+      pageHeight - 9
+    );
+    doc.text(`Hal. ${i} / ${pageCount}`, pageWidth - marginX, pageHeight - 9, { align: 'right' });
+  }
+}
+
 export function exportReceiptPDF(tx, settings = {}) {
   const doc = new jsPDF({ unit: 'mm', format: [80, 170] });
   const storeName = (settings.storeName || 'TOKO UMKM').toUpperCase();
@@ -88,36 +218,35 @@ export function exportReceiptPDF(tx, settings = {}) {
   doc.save(`Struk_${tx.id}.pdf`);
 }
 
-export function exportSalesReportPDF(transactions = [], settings = {}, filterLabel = 'Semua Waktu') {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+export function exportSalesReportPDF(
+  transactions = [],
+  settings = {},
+  filterLabel = 'Semua Waktu',
+  isAdmin = false,
+  signatureConfig = null
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: F4_PORTRAIT });
   const { date, time } = getWitaDateTime();
   const storeName = (settings.storeName || 'TOKO UMKM').toUpperCase();
   const storeAddress = settings.storeAddress || 'Kalimantan Selatan';
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(storeName, 14, 15);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(storeAddress, 14, 20);
-
-  doc.setLineWidth(0.6);
-  doc.line(14, 23, 196, 23);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text('LAPORAN RINCIAN PENJUALAN RESMI', 14, 30);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Periode Filter : ${filterLabel}`, 14, 35);
-  doc.text(`Waktu Cetak    : ${date} ${time}`, 14, 39.5);
+  const startY = renderOfficialHeader(doc, {
+    storeName,
+    storeAddress,
+    title: 'LAPORAN RINCIAN PENJUALAN RESMI',
+    metaLines: [
+      `Periode Filter : ${filterLabel}`,
+      `Waktu Cetak    : ${date} ${time}`
+    ]
+  });
 
   const totalSales = transactions.reduce((s, t) => s + Number(t.total || 0), 0);
   const totalDiscount = transactions.reduce((s, t) => s + Number(t.discount || 0), 0);
   const totalCoupons = transactions.reduce((s, t) => s + Number(t.couponCount || 0), 0);
 
   autoTable(doc, {
-    startY: 44,
+    startY,
+    margin: { left: 15, right: 15, bottom: 18 },
     head: [['No', 'ID Nota', 'Tanggal & Jam', 'Rincian Barang', 'Metode', 'Diskon', 'Total']],
     body: transactions.map((t, idx) => [
       idx + 1,
@@ -133,38 +262,41 @@ export function exportSalesReportPDF(transactions = [], settings = {}, filterLab
       formatRupiah(totalDiscount),
       formatRupiah(totalSales)
     ]],
-    styles: { fontSize: 8, cellPadding: 2.2 },
+    styles: { fontSize: 8, cellPadding: 2.2, overflow: 'linebreak' },
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
     footStyles: { fillColor: [241, 245, 249], textColor: [15, 23, 42], fontStyle: 'bold' }
   });
 
-  doc.save(`Laporan_Penjualan_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
+  if (isAdmin) {
+    renderAdminSignatureBlock(doc, { storeAddress, date, signatureConfig });
+  }
+  renderDocumentFooter(doc, { storeName, date, time });
+
+  doc.save(`Laporan_Penjualan_F4_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
 }
 
-export function exportCouponReportPDF(couponItems = [], settings = {}, filterLabel = 'Semua Waktu') {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+export function exportCouponReportPDF(
+  couponItems = [],
+  settings = {},
+  filterLabel = 'Semua Waktu',
+  isAdmin = false,
+  signatureConfig = null
+) {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: F4_PORTRAIT });
   const { date, time } = getWitaDateTime();
   const storeName = (settings.storeName || 'TOKO UMKM').toUpperCase();
   const storeAddress = settings.storeAddress || 'Kalimantan Selatan';
   const couponTitle = (settings.couponName || 'KUPON UNDIAN').toUpperCase();
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text(storeName, 14, 15);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.text(storeAddress, 14, 20);
-
-  doc.setLineWidth(0.6);
-  doc.line(14, 23, 196, 23);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`LAPORAN DATA PESERTA & ${couponTitle}`, 14, 30);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text(`Periode Filter : ${filterLabel}`, 14, 35);
-  doc.text(`Waktu Cetak    : ${date} ${time}`, 14, 39.5);
+  const startY = renderOfficialHeader(doc, {
+    storeName,
+    storeAddress,
+    title: `LAPORAN DATA PESERTA & ${couponTitle}`,
+    metaLines: [
+      `Periode Filter : ${filterLabel}`,
+      `Waktu Cetak    : ${date} ${time}`
+    ]
+  });
 
   const totalCoupons = couponItems.reduce(
     (sum, item) => sum + Number(item.couponCount ?? 1),
@@ -176,7 +308,8 @@ export function exportCouponReportPDF(couponItems = [], settings = {}, filterLab
   );
 
   autoTable(doc, {
-    startY: 44,
+    startY,
+    margin: { left: 15, right: 15, bottom: 18 },
     head: [['No', 'No. Nota / Kupon', 'Tanggal & Jam', 'Nama Pelanggan', 'No. HP / WA', 'Total Belanja', 'Kupon']],
     body: couponItems.map((item, idx) => [
       idx + 1,
@@ -192,7 +325,7 @@ export function exportCouponReportPDF(couponItems = [], settings = {}, filterLab
       formatRupiah(totalBelanja),
       `${totalCoupons} Kupon`
     ]],
-    styles: { fontSize: 8, cellPadding: 2.2 },
+    styles: { fontSize: 8, cellPadding: 2.2, overflow: 'linebreak' },
     headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
     footStyles: { fillColor: [254, 243, 199], textColor: [120, 53, 15], fontStyle: 'bold' },
     columnStyles: {
@@ -202,7 +335,12 @@ export function exportCouponReportPDF(couponItems = [], settings = {}, filterLab
     }
   });
 
-  doc.save(`Laporan_Kupon_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
+  if (isAdmin) {
+    renderAdminSignatureBlock(doc, { storeAddress, date, signatureConfig });
+  }
+  renderDocumentFooter(doc, { storeName, date, time });
+
+  doc.save(`Laporan_Kupon_F4_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
 }
 
 export function exportInventoryPDF(
@@ -210,40 +348,21 @@ export function exportInventoryPDF(
   settings = {},
   isAdmin = false,
   mode = 'detailed',
-  filterKeyword = ''
+  filterKeyword = '',
+  signatureConfig = null
 ) {
   const isDetailed = mode === 'detailed';
+  const useLandscape = isDetailed && isAdmin;
   const doc = new jsPDF({
-    orientation: isDetailed && isAdmin ? 'landscape' : 'portrait',
+    orientation: useLandscape ? 'landscape' : 'portrait',
     unit: 'mm',
-    format: 'a4'
+    format: useLandscape ? F4_LANDSCAPE : F4_PORTRAIT
   });
 
-  const pageWidth = doc.internal.pageSize.getWidth();
-  const pageHeight = doc.internal.pageSize.getHeight();
   const { date, time } = getWitaDateTime();
   const storeName = (settings.storeName || 'TOKO UMKM').toUpperCase();
   const storeAddress = settings.storeAddress || 'Kalimantan Selatan';
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.setTextColor(15, 23, 42);
-  doc.text(storeName, 14, 15);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9);
-  doc.setTextColor(71, 85, 105);
-  doc.text(storeAddress, 14, 20);
-
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.7);
-  doc.line(14, 23, pageWidth - 14, 23);
-  doc.setLineWidth(0.2);
-  doc.line(14, 24.2, pageWidth - 14, 24.2);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11.5);
-  doc.setTextColor(15, 23, 42);
   const reportTitle = isDetailed
     ? isAdmin
       ? 'LAPORAN RINCIAN LENGKAP DATA BARANG, STOK & KEUNTUNGAN'
@@ -252,22 +371,16 @@ export function exportInventoryPDF(
     ? 'LAPORAN REKAPITULASI TOTAL DATA BARANG & KEUNTUNGAN'
     : 'LAPORAN REKAPITULASI TOTAL DATA BARANG & STOK';
 
-  doc.text(reportTitle, 14, 31);
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(51, 65, 85);
-  doc.text(`Tanggal & Waktu Cetak : ${date} pukul ${time}`, 14, 36.5);
-  doc.text(
-    `Jenis Laporan         : ${isDetailed ? 'Rincian Per Item Barang + Total Keseluruhan' : 'Rekapitulasi Total Lengkap'}`,
-    14,
-    41
-  );
-  doc.text(
-    `Otoritas Akses        : ${isAdmin ? 'Admin Terverifikasi (Termasuk Harga Modal & Laba/Rugi)' : 'Umum / Kasir'}${filterKeyword ? ` | Filter: "${filterKeyword}"` : ''}`,
-    14,
-    45.5
-  );
+  const startY = renderOfficialHeader(doc, {
+    storeName,
+    storeAddress,
+    title: reportTitle,
+    metaLines: [
+      `Tanggal & Waktu Cetak : ${date} pukul ${time}`,
+      `Jenis Laporan         : ${isDetailed ? 'Rincian Per Item Barang + Total Keseluruhan' : 'Rekapitulasi Total Lengkap'}`,
+      `Otoritas Akses        : ${isAdmin ? 'Admin Terverifikasi (Termasuk Harga Modal & Laba/Rugi)' : 'Umum / Kasir'}${filterKeyword ? ` | Filter: "${filterKeyword}"` : ''}`
+    ]
+  });
 
   const totals = enrichedProducts.reduce(
     (acc, p) => {
@@ -306,8 +419,6 @@ export function exportInventoryPDF(
     }
   );
 
-  let currentY = 50;
-
   if (!isDetailed) {
     const summaryRows = [
       ['1', 'Total Jenis / Item Barang Terdaftar', `${totals.jenisBarang} Jenis Barang`, 'Jumlah varian produk aktif'],
@@ -334,16 +445,17 @@ export function exportInventoryPDF(
     }
 
     autoTable(doc, {
-      startY: currentY,
+      startY,
+      margin: { left: 15, right: 15, bottom: 18 },
       head: [['No', 'Uraian Rekapitulasi Data Barang', 'Total / Nilai', 'Keterangan']],
       body: summaryRows,
       theme: 'grid',
-      styles: { fontSize: 9, cellPadding: 3, textColor: [15, 23, 42] },
+      styles: { fontSize: 9, cellPadding: 3, textColor: [15, 23, 42], overflow: 'linebreak' },
       headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold' },
       columnStyles: {
         0: { halign: 'center', cellWidth: 12 },
         1: { fontStyle: 'bold', cellWidth: 74 },
-        2: { halign: 'right', fontStyle: 'bold', cellWidth: 42 },
+        2: { halign: 'right', fontStyle: 'bold', cellWidth: 44 },
         3: { textColor: [71, 85, 105] }
       },
       didParseCell: (data) => {
@@ -354,8 +466,6 @@ export function exportInventoryPDF(
         }
       }
     });
-
-    currentY = doc.lastAutoTable.finalY + 12;
   } else {
     const headCols = isAdmin
       ? [[
@@ -448,68 +558,48 @@ export function exportInventoryPDF(
         ]];
 
     autoTable(doc, {
-      startY: currentY,
+      startY,
+      margin: { left: 15, right: 15, bottom: 18 },
       head: headCols,
       body: bodyRows,
       foot: footRow,
       theme: 'grid',
-      styles: { fontSize: isAdmin ? 7.5 : 8, cellPadding: 2.2, textColor: [15, 23, 42] },
+      styles: { fontSize: isAdmin ? 8 : 8.5, cellPadding: 2.3, textColor: [15, 23, 42], overflow: 'linebreak' },
       headStyles: { fillColor: [15, 23, 42], textColor: 255, fontStyle: 'bold', halign: 'center' },
       footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
       columnStyles: isAdmin
         ? {
-            0: { halign: 'center', cellWidth: 9 },
-            1: { fontStyle: 'bold' },
-            2: { halign: 'center' },
-            3: { halign: 'right' },
-            4: { halign: 'right' },
-            5: { halign: 'center' },
-            6: { halign: 'center' },
-            7: { halign: 'center' },
-            8: { halign: 'right' },
-            9: { halign: 'right', fontStyle: 'bold' },
-            10: { halign: 'right', fontStyle: 'bold' }
+            0: { halign: 'center', cellWidth: 10 },
+            1: { fontStyle: 'bold', cellWidth: 46 },
+            2: { halign: 'center', cellWidth: 24 },
+            3: { halign: 'right', cellWidth: 27 },
+            4: { halign: 'right', cellWidth: 27 },
+            5: { halign: 'center', cellWidth: 20 },
+            6: { halign: 'center', cellWidth: 19 },
+            7: { halign: 'center', cellWidth: 20 },
+            8: { halign: 'right', cellWidth: 32 },
+            9: { halign: 'right', fontStyle: 'bold', cellWidth: 35 },
+            10: { halign: 'right', fontStyle: 'bold', cellWidth: 40 }
           }
         : {
-            0: { halign: 'center', cellWidth: 10 },
+            0: { halign: 'center', cellWidth: 11 },
             1: { fontStyle: 'bold' },
-            2: { halign: 'center' },
-            3: { halign: 'right' },
-            4: { halign: 'center' },
-            5: { halign: 'center' },
-            6: { halign: 'center' },
-            7: { halign: 'right', fontStyle: 'bold' }
+            2: { halign: 'center', cellWidth: 24 },
+            3: { halign: 'right', cellWidth: 28 },
+            4: { halign: 'center', cellWidth: 20 },
+            5: { halign: 'center', cellWidth: 20 },
+            6: { halign: 'center', cellWidth: 20 },
+            7: { halign: 'right', fontStyle: 'bold', cellWidth: 32 }
           }
     });
-
-    currentY = doc.lastAutoTable.finalY + 10;
   }
 
-  if (currentY > pageHeight - 38) {
-    doc.addPage();
-    currentY = 20;
+  // Blok TTD HANYA dicetak jika Mode Admin aktif (Kasir tidak memiliki blok TTD)
+  if (isAdmin) {
+    renderAdminSignatureBlock(doc, { storeAddress, date, signatureConfig });
   }
-
-  const signX = pageWidth - 72;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.setTextColor(51, 65, 85);
-  doc.text(`${storeAddress}, ${date}`, signX, currentY);
-  doc.text('Mengetahui, Pemilik / Admin Toko', signX, currentY + 4.5);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setTextColor(15, 23, 42);
-  doc.text('( ........................................... )', signX, currentY + 21);
-
-  doc.setFont('helvetica', 'italic');
-  doc.setFontSize(7.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `Dokumen resmi dicetak otomatis oleh sistem ${storeName} pada ${date} ${time}.`,
-    14,
-    pageHeight - 10
-  );
+  renderDocumentFooter(doc, { storeName, date, time });
 
   const modeSlug = isDetailed ? 'Rincian_Lengkap' : 'Rekap_Total';
-  doc.save(`Laporan_Data_Barang_${modeSlug}_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
+  doc.save(`Laporan_Data_Barang_F4_${modeSlug}_${storeName.replace(/\s+/g, '_')}_${date}.pdf`);
 }

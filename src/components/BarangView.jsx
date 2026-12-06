@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import {
   Package, Plus, Search, Pencil, Trash2, Check, X,
   Lock, Unlock, TrendingUp, TrendingDown, Layers,
-  ShoppingBag, ShieldCheck, Printer, FileText
+  ShoppingBag, ShieldCheck, Printer, FileText, FileSignature
 } from 'lucide-react';
 import {
   formatRupiah,
@@ -13,6 +13,7 @@ import {
 import { exportInventoryPDF } from '../utils/pdf';
 
 const BARANG_DRAFT_KEY = 'umkm_pos_barang_draft';
+const SIGNATURE_STORAGE_KEY = 'umkm_pos_pdf_signature';
 
 function RupiahInput({ value, onChange, placeholder = '0', className = '' }) {
   const displayValue = value === '' || value === null || value === undefined
@@ -57,10 +58,25 @@ export default function BarangView({
     }
   }, []);
 
+  const savedSignature = useMemo(() => {
+    try {
+      return JSON.parse(localStorage.getItem(SIGNATURE_STORAGE_KEY) || '{}');
+    } catch {
+      return {};
+    }
+  }, []);
+
   const [search, setSearch] = useState(savedDraft.search || '');
   const [pdfMode, setPdfMode] = useState(savedDraft.pdfMode || 'detailed');
   const [adminInput, setAdminInput] = useState('');
   const [authError, setAuthError] = useState('');
+
+  // Konfigurasi TTD Khusus Admin (Default: Koordinator Expo)
+  const [signatureConfig, setSignatureConfig] = useState({
+    mengetahui: savedSignature.mengetahui || 'Koordinator Expo',
+    nama: savedSignature.nama || '',
+    jabatan: savedSignature.jabatan || ''
+  });
 
   const [newForm, setNewForm] = useState(
     savedDraft.newForm || {
@@ -87,6 +103,10 @@ export default function BarangView({
       JSON.stringify({ search, pdfMode, newForm })
     );
   }, [search, pdfMode, newForm]);
+
+  useEffect(() => {
+    localStorage.setItem(SIGNATURE_STORAGE_KEY, JSON.stringify(signatureConfig));
+  }, [signatureConfig]);
 
   const itemSalesMap = useMemo(() => {
     const byId = {};
@@ -244,7 +264,14 @@ export default function BarangView({
   };
 
   const handleExportPDF = () => {
-    exportInventoryPDF(filteredProducts, settings, isAdmin, pdfMode, search.trim());
+    exportInventoryPDF(
+      filteredProducts,
+      settings,
+      isAdmin,
+      pdfMode,
+      search.trim(),
+      isAdmin ? signatureConfig : null
+    );
   };
 
   const previewMargin = Number(newForm.price || 0) - Number(newForm.costPrice || 0);
@@ -255,7 +282,7 @@ export default function BarangView({
         <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
           <div className="flex items-center gap-2 text-xs font-bold">
             <ShieldCheck className="w-4 h-4 text-emerald-400" />
-            <span>Mode Admin Aktif: Harga Modal, Harga Jual & Keuntungan Terlihat</span>
+            <span>Mode Admin Aktif: Harga Modal, Harga Jual, Keuntungan & TTD PDF Terbuka</span>
           </div>
           {setIsAdmin && (
             <button
@@ -274,7 +301,7 @@ export default function BarangView({
         <div className="card-3d p-3 bg-slate-50 border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <span className="flex items-center gap-2 font-semibold">
             <Lock className="w-4 h-4 text-amber-500 shrink-0" />
-            Harga Modal, Keuntungan & tambah/edit barang terkunci khusus Admin.
+            Harga Modal, Keuntungan, TTD Laporan & edit barang terkunci khusus Admin.
           </span>
           {setIsAdmin && (
             <form onSubmit={handleUnlockAdmin} className="flex items-center gap-1.5">
@@ -437,51 +464,117 @@ export default function BarangView({
         </form>
       )}
 
-      <div className="card-3d p-3 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
-        <div className="relative flex-1">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            value={search}
-            onChange={e => setSearch(e.target.value)}
-            placeholder="Cari nama barang atau kategori..."
-            className="input-3d w-full pl-9 pr-3 py-2 text-xs font-semibold"
-          />
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-          <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5">
-            <FileText className="w-3.5 h-3.5 text-slate-600 shrink-0" />
-            <select
-              value={pdfMode}
-              onChange={e => setPdfMode(e.target.value)}
-              className="bg-transparent text-xs font-extrabold text-slate-800 focus:outline-none cursor-pointer"
-            >
-              <option value="detailed">
-                {isAdmin
-                  ? 'PDF: Rincian Lengkap (+ Modal & Keuntungan)'
-                  : 'PDF: Rincian Lengkap Semua Barang'}
-              </option>
-              <option value="summary">
-                {isAdmin
-                  ? 'PDF: Hanya Total / Rekap Lengkap (+ Keuntungan)'
-                  : 'PDF: Hanya Total / Rekap Lengkap'}
-              </option>
-            </select>
+      {/* Bar Pencarian, Editor TTD Khusus Admin & Cetak PDF F4 */}
+      <div className="card-3d p-3 space-y-3">
+        <div className="flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              placeholder="Cari nama barang atau kategori..."
+              className="input-3d w-full pl-9 pr-3 py-2 text-xs font-semibold"
+            />
           </div>
 
-          <button
-            type="button"
-            onClick={handleExportPDF}
-            disabled={filteredProducts.length === 0}
-            className="btn-3d-dark px-4 py-2 text-xs flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
-          >
-            <Printer className="w-3.5 h-3.5 text-emerald-400" />
-            Cetak PDF Resmi
-          </button>
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5">
+              <FileText className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+              <select
+                value={pdfMode}
+                onChange={e => setPdfMode(e.target.value)}
+                className="bg-transparent text-xs font-extrabold text-slate-800 focus:outline-none cursor-pointer"
+              >
+                <option value="detailed">
+                  {isAdmin
+                    ? 'PDF F4: Rincian Lengkap (+ Modal & Keuntungan)'
+                    : 'PDF F4: Rincian Lengkap Semua Barang'}
+                </option>
+                <option value="summary">
+                  {isAdmin
+                    ? 'PDF F4: Hanya Total / Rekap Lengkap (+ Keuntungan)'
+                    : 'PDF F4: Hanya Total / Rekap Lengkap'}
+                </option>
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleExportPDF}
+              disabled={filteredProducts.length === 0}
+              className="btn-3d-dark px-4 py-2 text-xs flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <Printer className="w-3.5 h-3.5 text-emerald-400" />
+              Cetak PDF F4
+            </button>
+          </div>
         </div>
+
+        {/* Pengaturan TTD Sebelum Export (Hanya Muncul Saat Mode Admin Aktif) */}
+        {isAdmin && (
+          <div className="pt-2.5 border-t border-slate-200/80">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[11px] font-extrabold text-slate-700 flex items-center gap-1.5">
+                <FileSignature className="w-3.5 h-3.5 text-emerald-600" />
+                Pengaturan Tanda Tangan Pengesahan PDF F4 (Khusus Admin)
+              </span>
+              <span className="text-[10px] font-semibold text-slate-400">
+                Kasir mencetak tanpa blok TTD
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Mengetahui (Judul Pengesah)
+                </label>
+                <input
+                  type="text"
+                  value={signatureConfig.mengetahui}
+                  onChange={e =>
+                    setSignatureConfig({ ...signatureConfig, mengetahui: e.target.value })
+                  }
+                  placeholder="Koordinator Expo"
+                  className="input-3d w-full px-2.5 py-1.5 text-xs font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Nama Pejabat / Penandatangan
+                </label>
+                <input
+                  type="text"
+                  value={signatureConfig.nama}
+                  onChange={e =>
+                    setSignatureConfig({ ...signatureConfig, nama: e.target.value })
+                  }
+                  placeholder="Nama lengkap & gelar..."
+                  className="input-3d w-full px-2.5 py-1.5 text-xs font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  Jabatan (Di Bawah Nama)
+                </label>
+                <input
+                  type="text"
+                  value={signatureConfig.jabatan}
+                  onChange={e =>
+                    setSignatureConfig({ ...signatureConfig, jabatan: e.target.value })
+                  }
+                  placeholder="Contoh: Koordinator UMKM / Ketua Panitia"
+                  className="input-3d w-full px-2.5 py-1.5 text-xs font-bold"
+                />
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
+      {/* Tabel Data Barang */}
       <div className="card-3d overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
