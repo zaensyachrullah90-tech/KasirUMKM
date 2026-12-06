@@ -2,7 +2,7 @@ import React, { useState, useMemo } from 'react';
 import {
   Package, Plus, Search, Pencil, Trash2, Check, X,
   Lock, Unlock, TrendingUp, TrendingDown, Layers,
-  ShoppingBag, ShieldCheck
+  ShoppingBag, ShieldCheck, Printer, FileText
 } from 'lucide-react';
 import {
   formatRupiah,
@@ -10,6 +10,7 @@ import {
   parseRibuan,
   ADMIN_CODE
 } from '../utils/storage';
+import { exportInventoryPDF } from '../utils/pdf';
 
 function RupiahInput({ value, onChange, placeholder = '0', className = '' }) {
   const displayValue = value === '' || value === null || value === undefined
@@ -41,11 +42,13 @@ function RupiahInput({ value, onChange, placeholder = '0', className = '' }) {
 export default function BarangView({
   products = [],
   transactions = [],
+  settings = {},
   actions,
   isAdmin = false,
   setIsAdmin
 }) {
   const [search, setSearch] = useState('');
+  const [pdfMode, setPdfMode] = useState('detailed'); // 'detailed' | 'summary'
   const [adminInput, setAdminInput] = useState('');
   const [authError, setAuthError] = useState('');
 
@@ -220,6 +223,10 @@ export default function BarangView({
     if (!isAdmin) return;
     if (!window.confirm(`Hapus barang "${prod.name}" dari daftar?`)) return;
     actions.saveProducts(products.filter(p => p.id !== prod.id));
+  };
+
+  const handleExportPDF = () => {
+    exportInventoryPDF(filteredProducts, settings, isAdmin, pdfMode, search.trim());
   };
 
   const previewMargin = Number(newForm.price || 0) - Number(newForm.costPrice || 0);
@@ -415,17 +422,49 @@ export default function BarangView({
         </form>
       )}
 
-      {/* Pencarian Barang */}
-      <div className="card-3d p-2.5">
-        <div className="relative">
+      {/* Bar Pencarian & Pilihan Cetak Laporan Resmi PDF */}
+      <div className="card-3d p-3 flex flex-col md:flex-row items-stretch md:items-center gap-2.5">
+        <div className="relative flex-1">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
           <input
             type="text"
             value={search}
             onChange={e => setSearch(e.target.value)}
-            placeholder="Cari nama barang..."
+            placeholder="Cari nama barang atau kategori..."
             className="input-3d w-full pl-9 pr-3 py-2 text-xs font-semibold"
           />
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex items-center gap-1.5 bg-slate-100 border border-slate-200 rounded-xl px-2.5 py-1.5">
+            <FileText className="w-3.5 h-3.5 text-slate-600 shrink-0" />
+            <select
+              value={pdfMode}
+              onChange={e => setPdfMode(e.target.value)}
+              className="bg-transparent text-xs font-extrabold text-slate-800 focus:outline-none cursor-pointer"
+            >
+              <option value="detailed">
+                {isAdmin
+                  ? 'PDF: Rincian Lengkap (+ Modal & Keuntungan)'
+                  : 'PDF: Rincian Lengkap Semua Barang'}
+              </option>
+              <option value="summary">
+                {isAdmin
+                  ? 'PDF: Hanya Total / Rekap Lengkap (+ Keuntungan)'
+                  : 'PDF: Hanya Total / Rekap Lengkap'}
+              </option>
+            </select>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleExportPDF}
+            disabled={filteredProducts.length === 0}
+            className="btn-3d-dark px-4 py-2 text-xs flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
+          >
+            <Printer className="w-3.5 h-3.5 text-emerald-400" />
+            Cetak PDF Resmi
+          </button>
         </div>
       </div>
 
@@ -549,7 +588,11 @@ export default function BarangView({
                                 : `-${formatRupiah(Math.abs(prod.totalProfit))}`}
                             </span>
                             <span className="text-[10px] text-slate-500 font-semibold">
-                              ({prod.unitProfit >= 0 ? `+${formatRupiah(prod.unitProfit)}` : `-${formatRupiah(Math.abs(prod.unitProfit))}`}/pcs)
+                              (
+                              {prod.unitProfit >= 0
+                                ? `+${formatRupiah(prod.unitProfit)}`
+                                : `-${formatRupiah(Math.abs(prod.unitProfit))}`}
+                              /pcs)
                             </span>
                           </div>
                         </td>
