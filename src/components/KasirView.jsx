@@ -3,7 +3,7 @@ import {
   Search, Plus, Minus, Trash2, Gift, Percent,
   CheckCircle2, Printer, ShoppingBag, Sparkles, Ticket, User, Phone
 } from 'lucide-react';
-import { formatRupiah, getWitaDateTime } from '../utils/storage';
+import { formatRupiah, getWitaDateTime, calculateCoupons } from '../utils/storage';
 import { exportReceiptPDF } from '../utils/pdf';
 
 export default function KasirView({ products, settings, actions }) {
@@ -64,15 +64,7 @@ export default function KasirView({ products, settings, actions }) {
     const giftName = eligibleGift ? settings.giftName : '-';
     const remainingForGift = giftEnabled && !eligibleGift && subtotal > 0 ? Math.max(0, giftMin - subtotal) : 0;
 
-    // Hitung Kupon Undian Otomatis
-    const couponEnabled = String(settings.couponEnabled) === 'true';
-    const couponMin = Math.max(1, Number(settings.couponMinSpend || 50000));
-    let couponCount = 0;
-    if (couponEnabled && total >= couponMin && total > 0) {
-      couponCount = settings.couponMode === 'single' ? 1 : Math.floor(total / couponMin);
-    }
-    const remainingForCoupon =
-      couponEnabled && couponCount === 0 && total > 0 ? Math.max(0, couponMin - total) : 0;
+    const { count: couponCount, remainingNext: remainingForCoupon } = calculateCoupons(total, settings);
 
     return {
       subtotal,
@@ -280,9 +272,14 @@ export default function KasirView({ products, settings, actions }) {
                   />
                 </div>
               </div>
+              {summary.remainingForCoupon > 0 && (
+                <p className="text-[11px] text-amber-800 font-semibold">
+                  Tambah <b>{formatRupiah(summary.remainingForCoupon)}</b> lagi untuk tambahan kupon berikutnya.
+                </p>
+              )}
             </div>
           )}
-          {summary.remainingForCoupon > 0 && (
+          {summary.couponCount === 0 && summary.remainingForCoupon > 0 && (
             <div className="bg-slate-50 border border-slate-200/70 text-slate-600 p-2 rounded-xl text-[11px] flex items-center gap-1.5">
               <Ticket className="w-3.5 h-3.5 text-amber-500 shrink-0" />
               <span>Tambah <b>{formatRupiah(summary.remainingForCoupon)}</b> lagi untuk 1 <b>{settings.couponName || 'Kupon Undian'}</b></span>

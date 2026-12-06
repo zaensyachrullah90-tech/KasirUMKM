@@ -22,9 +22,42 @@ export const DEFAULT_SETTINGS = {
   giftName: 'Bonus Spesial',
   couponEnabled: false,
   couponName: 'Kupon Undian',
-  couponMinSpend: 50000,
-  couponMode: 'multiple' // 'multiple' (kelipatan) | 'single' (1 per nota)
+  couponMinSpend: 20000,
+  couponStepSpend: 20000,
+  couponPerMin: 1,
+  couponMode: 'multiple' // 'multiple' (berlaku kelipatan) | 'single' (1x per nota)
 };
+
+export function calculateCoupons(totalAmount, settings = {}) {
+  const enabled = String(settings.couponEnabled) === 'true';
+  const total = Number(totalAmount || 0);
+  const rawMin = Number(settings.couponMinSpend || 0);
+  const minSpend = rawMin > 0 ? rawMin : 20000;
+  const rawPerMin = Number(settings.couponPerMin || 0);
+  const perMin = rawPerMin > 0 ? rawPerMin : 1;
+  const rawStep = Number(settings.couponStepSpend || 0);
+  const stepSpend = rawStep > 0 ? rawStep : minSpend;
+  const mode = settings.couponMode || 'multiple';
+
+  if (!enabled || total <= 0) {
+    return { count: 0, remainingNext: 0 };
+  }
+
+  if (total < minSpend) {
+    return { count: 0, remainingNext: minSpend - total };
+  }
+
+  if (mode === 'single') {
+    return { count: perMin, remainingNext: 0 };
+  }
+
+  const extraSteps = Math.floor((total - minSpend) / stepSpend);
+  const count = perMin + extraSteps * perMin;
+  const nextThreshold = minSpend + (extraSteps + 1) * stepSpend;
+  const remainingNext = Math.max(0, nextThreshold - total);
+
+  return { count, remainingNext };
+}
 
 export function extractSpreadsheetId(input) {
   if (!input) return '';

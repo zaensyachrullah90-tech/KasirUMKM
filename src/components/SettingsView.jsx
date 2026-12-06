@@ -9,6 +9,7 @@ import {
   extractSpreadsheetId,
   formatRibuan,
   parseRibuan,
+  formatRupiah,
   getWitaDateTime
 } from '../utils/storage';
 
@@ -208,6 +209,13 @@ export default function SettingsView({
     showToast('Semua transaksi dikosongkan & stok barang dikembalikan seperti awal.');
   };
 
+  // Hitung simulasi contoh kupon untuk tampilan preview Admin
+  const simMin = Math.max(1, Number(formSettings.couponMinSpend || 20000));
+  const simStep = Math.max(1, Number(formSettings.couponStepSpend || simMin));
+  const simPer = Math.max(1, Number(formSettings.couponPerMin || 1));
+  const isCouponActive = String(formSettings.couponEnabled) === 'true';
+  const isMultiple = (formSettings.couponMode || 'multiple') === 'multiple';
+
   return (
     <div className="space-y-4 pb-8">
       <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
@@ -380,39 +388,87 @@ export default function SettingsView({
           </div>
         </div>
 
-        <div className="card-3d p-4 space-y-3 text-xs border-amber-200">
+        {/* Kartu Pengaturan Kupon Undian (Minimal Belanja + Kelipatan) */}
+        <div className={`card-3d p-4 space-y-3 text-xs ${isCouponActive ? 'border-amber-400 bg-amber-50/20' : 'border-amber-200'}`}>
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
               <Ticket className="w-4 h-4 text-orange-500" /> Kupon Undian
             </h3>
-            <input
-              type="checkbox"
-              checked={String(formSettings.couponEnabled) === 'true'}
-              onChange={e => setFormSettings({ ...formSettings, couponEnabled: e.target.checked })}
-              className="w-4 h-4 accent-amber-600"
-            />
+            <label className="flex items-center gap-1.5 cursor-pointer select-none">
+              <span
+                className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                  isCouponActive ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'
+                }`}
+              >
+                {isCouponActive ? 'AKTIF' : 'NONAKTIF'}
+              </span>
+              <input
+                type="checkbox"
+                checked={isCouponActive}
+                onChange={e => setFormSettings({ ...formSettings, couponEnabled: e.target.checked })}
+                className="w-4 h-4 accent-amber-600"
+              />
+            </label>
           </div>
+
           <div className="space-y-2.5">
             <div>
-              <label className="block font-bold text-slate-600 mb-1">Minimal Belanja / Kupon</label>
+              <label className="block font-bold text-slate-600 mb-1">
+                Minimal Belanja (Dapat Kupon Pertama)
+              </label>
               <RupiahInput
                 value={formSettings.couponMinSpend}
-                onChange={val => setFormSettings({ ...formSettings, couponMinSpend: val })}
+                onChange={val => {
+                  const prevMin = Number(formSettings.couponMinSpend || 0);
+                  const prevStep = Number(formSettings.couponStepSpend || 0);
+                  const syncStep = prevStep === 0 || prevStep === prevMin ? val : prevStep;
+                  setFormSettings({
+                    ...formSettings,
+                    couponMinSpend: val,
+                    couponStepSpend: syncStep
+                  });
+                }}
               />
             </div>
-            <div>
-              <label className="block font-bold text-slate-600 mb-1">Sistem Hitung Kupon</label>
-              <select
-                value={formSettings.couponMode || 'multiple'}
-                onChange={e => setFormSettings({ ...formSettings, couponMode: e.target.value })}
-                className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
-              >
-                <option value="multiple">Kelipatan (mis: 100rb = 2 kupon)</option>
-                <option value="single">1 Kupon per Transaksi</option>
-              </select>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">Dapat</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={formSettings.couponPerMin || 1}
+                  onChange={e => setFormSettings({ ...formSettings, couponPerMin: Math.max(1, parseInt(e.target.value || '1', 10)) })}
+                  className="input-3d w-full px-2.5 py-2 text-center font-extrabold text-slate-900"
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="block font-bold text-slate-600 mb-1">Aturan Kelipatan</label>
+                <select
+                  value={formSettings.couponMode || 'multiple'}
+                  onChange={e => setFormSettings({ ...formSettings, couponMode: e.target.value })}
+                  className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
+                >
+                  <option value="multiple">Berlaku Kelipatan</option>
+                  <option value="single">1x per Nota (Tidak Kelipatan)</option>
+                </select>
+              </div>
             </div>
+
+            {isMultiple && (
+              <div>
+                <label className="block font-bold text-slate-600 mb-1">
+                  Setiap Kelipatan Belanja (+{simPer} Kupon)
+                </label>
+                <RupiahInput
+                  value={formSettings.couponStepSpend ?? formSettings.couponMinSpend}
+                  onChange={val => setFormSettings({ ...formSettings, couponStepSpend: val })}
+                />
+              </div>
+            )}
+
             <div>
-              <label className="block font-bold text-slate-600 mb-1">Label Kupon</label>
+              <label className="block font-bold text-slate-600 mb-1">Label Nama Kupon</label>
               <input
                 type="text"
                 placeholder="Kupon Undian"
@@ -420,6 +476,22 @@ export default function SettingsView({
                 onChange={e => setFormSettings({ ...formSettings, couponName: e.target.value })}
                 className="input-3d w-full px-3 py-2 font-semibold"
               />
+            </div>
+
+            {/* Simulasi Otomatis */}
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900 space-y-0.5">
+              <p className="font-extrabold">Simulasi Hitungan:</p>
+              {isMultiple ? (
+                <p className="leading-relaxed">
+                  Belanja <b>{formatRupiah(simMin)}</b> = <b>{simPer} kupon</b> •{' '}
+                  <b>{formatRupiah(simMin + simStep)}</b> = <b>{simPer * 2} kupon</b> •{' '}
+                  <b>{formatRupiah(simMin + simStep * 2)}</b> = <b>{simPer * 3} kupon</b>, dst.
+                </p>
+              ) : (
+                <p>
+                  Belanja minimal <b>{formatRupiah(simMin)}</b> = <b>{simPer} kupon</b> per transaksi.
+                </p>
+              )}
             </div>
           </div>
         </div>
