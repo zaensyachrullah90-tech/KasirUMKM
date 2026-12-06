@@ -25,11 +25,15 @@ export const DEFAULT_SETTINGS = {
   couponMinSpend: 20000,
   couponStepSpend: 20000,
   couponPerMin: 1,
-  couponMode: 'multiple' // 'multiple' (berlaku kelipatan) | 'single' (1x per nota)
+  couponMode: 'multiple'
 };
 
+export function isTrue(val) {
+  return val === true || val === 1 || String(val).trim().toLowerCase() === 'true';
+}
+
 export function calculateCoupons(totalAmount, settings = {}) {
-  const enabled = String(settings.couponEnabled) === 'true';
+  const enabled = isTrue(settings.couponEnabled);
   const total = Number(totalAmount || 0);
   const rawMin = Number(settings.couponMinSpend || 0);
   const minSpend = rawMin > 0 ? rawMin : 20000;
@@ -100,7 +104,7 @@ export function formatRibuan(value) {
 }
 
 export function parseRibuan(formatted) {
-  if (!formatted) return 0;
+  if (!formatted && formatted !== 0) return 0;
   const digits = String(formatted).replace(/\D/g, '');
   return digits ? parseInt(digits, 10) : 0;
 }

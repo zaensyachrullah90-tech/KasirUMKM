@@ -16,8 +16,13 @@ export default function App() {
   const isSyncingRef = useRef(false);
   const mutationLockUntilRef = useRef(0);
   const channelRef = useRef(null);
+  const latestStateRef = useRef({ products, transactions, settings, isAdmin });
 
-  const lockMutation = (ms = 4500) => {
+  useEffect(() => {
+    latestStateRef.current = { products, transactions, settings, isAdmin };
+  }, [products, transactions, settings, isAdmin]);
+
+  const lockMutation = (ms = 5000) => {
     mutationLockUntilRef.current = Date.now() + ms;
   };
 
@@ -27,7 +32,6 @@ export default function App() {
     }
   }, []);
 
-  // Sinkronisasi instan antar-tab di perangkat yang sama
   useEffect(() => {
     if (typeof BroadcastChannel !== 'undefined') {
       const ch = new BroadcastChannel('umkm_pos_realtime_channel');
@@ -43,7 +47,8 @@ export default function App() {
   }, []);
 
   const backgroundSync = useCallback(async (force = false) => {
-    if (!settings.gasUrl || isSyncingRef.current) return;
+    const current = latestStateRef.current;
+    if (!current.settings.gasUrl || isSyncingRef.current) return;
     if (!force && Date.now() < mutationLockUntilRef.current) return;
 
     isSyncingRef.current = true;
@@ -53,7 +58,7 @@ export default function App() {
       const currentQueue = JSON.parse(localStorage.getItem('umkm_pos_sync_queue') || '[]');
       const remainingQueue = [];
       for (const item of currentQueue) {
-        const ok = await pushToGas(settings.gasUrl, item);
+        const ok = await pushToGas(current.settings.gasUrl, item);
         if (!ok) remainingQueue.push(item);
       }
       if (remainingQueue.length !== currentQueue.length) {
@@ -63,39 +68,47 @@ export default function App() {
 
       if (!force && Date.now() < mutationLockUntilRef.current) return;
 
-      const remote = await pullFromGas(settings.gasUrl, settings.spreadsheetId);
+      const remote = await pullFromGas(current.settings.gasUrl, current.settings.spreadsheetId);
       if (remote && remote.status === 'success' && remote.data) {
         if (!force && Date.now() < mutationLockUntilRef.current) return;
 
-        const centralSsId = remote.ssId || settings.spreadsheetId;
-        const centralSsUrl = remote.spreadsheetUrl || settings.spreadsheetUrl;
+        const centralSsId = remote.ssId || current.settings.spreadsheetId;
+        const centralSsUrl = remote.spreadsheetUrl || current.settings.spreadsheetUrl;
 
+        // Hanya perbarui state jika data server benar-benar berbeda dari lokal (mencegah reset input)
         if (Array.isArray(remote.data.products) && remainingQueue.length === 0) {
-          setProducts(remote.data.products);
-          saveCache('PRODUCTS', remote.data.products);
+          if (JSON.stringify(remote.data.products) !== JSON.stringify(latestStateRef.current.products)) {
+            setProducts(remote.data.products);
+            saveCache('PRODUCTS', remote.data.products);
+          }
         }
+
         if (Array.isArray(remote.data.transactions) && remainingQueue.length === 0) {
-          setTransactions(remote.data.transactions);
-          saveCache('TRANSACTIONS', remote.data.transactions);
+          if (JSON.stringify(remote.data.transactions) !== JSON.stringify(latestStateRef.current.transactions)) {
+            setTransactions(remote.data.transactions);
+            saveCache('TRANSACTIONS', remote.data.transactions);
+          }
         }
 
         const mergedSettings = {
-          ...settings,
+          ...latestStateRef.current.settings,
           ...(remote.data.settings || {}),
-          gasUrl: settings.gasUrl,
+          gasUrl: latestStateRef.current.settings.gasUrl,
           spreadsheetId: centralSsId,
           spreadsheetUrl: centralSsUrl
         };
-        setSettings(mergedSettings);
-        saveCache('SETTINGS', mergedSettings);
+
+        if (JSON.stringify(mergedSettings) !== JSON.stringify(latestStateRef.current.settings)) {
+          setSettings(mergedSettings);
+          saveCache('SETTINGS', mergedSettings);
+        }
       }
     } finally {
       isSyncingRef.current = false;
       setSyncing(false);
     }
-  }, [settings]);
+  }, []);
 
-  // Real-time polling setiap 3 detik di latar belakang tanpa loading
   useEffect(() => {
     backgroundSync(true);
 
@@ -130,7 +143,6 @@ export default function App() {
   }, [settings]);
 
   const actions = useMemo(() => ({
-    // Tambah transaksi + kurangi stok otomatis
     addTransaction: async (tx) => {
       lockMutation();
       const updatedTx = [tx, ...transactions];
@@ -152,7 +164,6 @@ export default function App() {
       await enqueueOrPush({ ssId: settings.spreadsheetId, action: 'addTransaction', data: tx });
     },
 
-    // Admin Edit Transaksi -> Hitung selisih qty & kembalikan/sesuaikan stok + pendapatan otomatis
     updateTransaction: async (updatedTx) => {
       lockMutation();
       const oldTx = transactions.find(t => t.id === updatedTx.id);
@@ -191,7 +202,6 @@ export default function App() {
       });
     },
 
-    // Admin Hapus Transaksi -> Stok barang, pendapatan, terjual, & kupon kembali seperti awal
     deleteTransaction: async (txId, restoreStock = true) => {
       lockMutation();
       const target = transactions.find(t => t.id === txId);
@@ -233,7 +243,7 @@ export default function App() {
     },
 
     saveSettings: async (updatedSettings) => {
-      lockMutation();
+      lockMutation(7000);
       setSettings(updatedSettings);
       saveCache('SETTINGS', updatedSettings);
       broadcastLocalUpdate();
@@ -248,7 +258,7 @@ export default function App() {
     },
 
     connectSpreadsheet: async (newSettings) => {
-      lockMutation();
+      lockMutation(7000);
       setSyncing(true);
       setSettings(newSettings);
       saveCache('SETTINGS', newSettings);
@@ -287,7 +297,7 @@ export default function App() {
     },
 
     pushFullDatabase: async () => {
-      lockMutation();
+      lockMutation(7000);
       setSyncing(true);
       await enqueueOrPush({
         ssId: settings.spreadsheetId,
@@ -298,7 +308,7 @@ export default function App() {
     },
 
     restoreBackup: async (backupData) => {
-      lockMutation();
+      lockMutation(7000);
       setSyncing(true);
       const nextProds = backupData.products || [];
       const nextTxs = backupData.transactions || [];
@@ -329,9 +339,8 @@ export default function App() {
       setSyncing(false);
     },
 
-    // Reset semua transaksi & kembalikan seluruh stok barang seperti awal
     clearTransactions: async (restoreAllStock = true) => {
-      lockMutation();
+      lockMutation(7000);
       let nextProds = products;
       if (restoreAllStock && transactions.length > 0) {
         const restoreMap = {};

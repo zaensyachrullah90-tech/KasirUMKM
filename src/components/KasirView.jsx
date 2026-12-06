@@ -3,7 +3,7 @@ import {
   Search, Plus, Minus, Trash2, Gift, Percent,
   CheckCircle2, Printer, ShoppingBag, Sparkles, Ticket, User, Phone
 } from 'lucide-react';
-import { formatRupiah, getWitaDateTime, calculateCoupons } from '../utils/storage';
+import { formatRupiah, getWitaDateTime, calculateCoupons, isTrue } from '../utils/storage';
 import { exportReceiptPDF } from '../utils/pdf';
 
 export default function KasirView({ products, settings, actions }) {
@@ -44,7 +44,7 @@ export default function KasirView({ products, settings, actions }) {
     const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
     let discount = 0;
 
-    const discEnabled = String(settings.discountEnabled) === 'true';
+    const discEnabled = isTrue(settings.discountEnabled);
     const discMin = Number(settings.discountMinSpend || 0);
     const discVal = Number(settings.discountValue || 0);
 
@@ -58,7 +58,7 @@ export default function KasirView({ products, settings, actions }) {
 
     const total = Math.max(0, subtotal - discount);
 
-    const giftEnabled = String(settings.giftEnabled) === 'true';
+    const giftEnabled = isTrue(settings.giftEnabled);
     const giftMin = Number(settings.giftMinSpend || 0);
     const eligibleGift = giftEnabled && subtotal >= giftMin && subtotal > 0;
     const giftName = eligibleGift ? settings.giftName : '-';
@@ -241,7 +241,6 @@ export default function KasirView({ products, settings, actions }) {
             </div>
           )}
 
-          {/* Info Kupon Undian + Input Nama & No. Telepon */}
           {summary.couponCount > 0 && (
             <div className="bg-gradient-to-br from-amber-50 to-orange-50 border border-amber-300 border-b-2 p-3 rounded-xl space-y-2 shadow-sm">
               <div className="flex items-center justify-between text-xs font-extrabold text-amber-900">

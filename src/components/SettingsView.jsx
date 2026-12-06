@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import {
   ADMIN_CODE,
+  isTrue,
   extractSpreadsheetId,
   formatRibuan,
   parseRibuan,
@@ -20,7 +21,11 @@ function RupiahInput({ value, onChange, placeholder = '0', className = '' }) {
 
   const handleChange = (e) => {
     const raw = e.target.value.replace(/\D/g, '');
-    onChange(raw === '' ? 0 : parseRibuan(raw));
+    if (raw === '') {
+      onChange('');
+    } else {
+      onChange(parseRibuan(raw));
+    }
   };
 
   return (
@@ -45,7 +50,6 @@ export default function SettingsView({
   transactions,
   settings,
   actions,
-  syncing,
   isAdmin,
   setIsAdmin
 }) {
@@ -53,25 +57,35 @@ export default function SettingsView({
   const [showCode, setShowCode] = useState(false);
   const [authError, setAuthError] = useState('');
 
-  const [formSettings, setFormSettings] = useState(settings);
+  const [formSettings, setFormSettings] = useState(() => ({ ...settings }));
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
+  const [connectingSheet, setConnectingSheet] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const fileInputRef = useRef(null);
 
+  // Hanya sinkronkan form dari server jika Admin belum melakukan perubahan apa pun
   useEffect(() => {
-    setFormSettings(prev => ({
-      ...prev,
-      ...settings
-    }));
-  }, [settings]);
+    if (!hasUnsavedChanges) {
+      setFormSettings({ ...settings });
+    }
+  }, [settings, hasUnsavedChanges]);
+
+  const updateField = (patch) => {
+    setHasUnsavedChanges(true);
+    setFormSettings(prev => ({ ...prev, ...patch }));
+  };
 
   const showToast = (msg) => {
     setStatusMsg(msg);
-    setTimeout(() => setStatusMsg(''), 4000);
+    setTimeout(() => setStatusMsg(''), 4500);
   };
 
   const handleUnlockAdmin = (e) => {
     e.preventDefault();
     if (adminInput.trim() === ADMIN_CODE) {
+      setFormSettings({ ...settings });
+      setHasUnsavedChanges(false);
       setIsAdmin(true);
       setAdminInput('');
       setAuthError('');
@@ -131,10 +145,31 @@ export default function SettingsView({
   }
 
   const handleSaveAllSettings = async () => {
+    setSavingSettings(true);
     const ssId = extractSpreadsheetId(formSettings.spreadsheetUrl);
-    const updated = { ...formSettings, spreadsheetId: ssId };
-    setFormSettings(updated);
-    await actions.saveSettings(updated);
+    const minSpendNum = Number(formSettings.couponMinSpend || 0) || 20000;
+    const stepSpendNum = Number(formSettings.couponStepSpend || 0) || minSpendNum;
+
+    const normalized = {
+      ...formSettings,
+      spreadsheetId: ssId,
+      discountEnabled: isTrue(formSettings.discountEnabled),
+      discountValue: Number(formSettings.discountValue || 0),
+      discountMinSpend: Number(formSettings.discountMinSpend || 0),
+      giftEnabled: isTrue(formSettings.giftEnabled),
+      giftMinSpend: Number(formSettings.giftMinSpend || 0),
+      couponEnabled: isTrue(formSettings.couponEnabled),
+      couponMinSpend: minSpendNum,
+      couponStepSpend: stepSpendNum,
+      couponPerMin: Math.max(1, Number(formSettings.couponPerMin || 1)),
+      couponMode: formSettings.couponMode || 'multiple',
+      couponName: (formSettings.couponName || 'Kupon Undian').trim()
+    };
+
+    setFormSettings(normalized);
+    await actions.saveSettings(normalized);
+    setHasUnsavedChanges(false);
+    setSavingSettings(false);
     showToast('Pengaturan tersimpan & langsung aktif real-time di semua device!');
   };
 
@@ -144,9 +179,12 @@ export default function SettingsView({
       showToast('Isi URL GAS dan Link Spreadsheet terlebih dahulu!');
       return;
     }
+    setConnectingSheet(true);
     const updated = { ...formSettings, spreadsheetId: ssId };
     setFormSettings(updated);
     const ok = await actions.connectSpreadsheet(updated);
+    setHasUnsavedChanges(false);
+    setConnectingSheet(false);
     showToast(ok ? 'Database pusat terhubung untuk semua device!' : 'Gagal terhubung. Cek izin akses Spreadsheet.');
   };
 
@@ -187,6 +225,7 @@ export default function SettingsView({
         if (parsed.settings) {
           setFormSettings(prev => ({ ...prev, ...parsed.settings }));
         }
+        setHasUnsavedChanges(false);
         showToast('Database berhasil dipulihkan ke semua device!');
       } catch (err) {
         showToast('Gagal membaca file backup JSON.');
@@ -209,11 +248,12 @@ export default function SettingsView({
     showToast('Semua transaksi dikosongkan & stok barang dikembalikan seperti awal.');
   };
 
-  // Hitung simulasi contoh kupon untuk tampilan preview Admin
-  const simMin = Math.max(1, Number(formSettings.couponMinSpend || 20000));
-  const simStep = Math.max(1, Number(formSettings.couponStepSpend || simMin));
+  const rawMin = Number(formSettings.couponMinSpend || 0);
+  const simMin = rawMin > 0 ? rawMin : 20000;
+  const rawStep = Number(formSettings.couponStepSpend || 0);
+  const simStep = rawStep > 0 ? rawStep : simMin;
   const simPer = Math.max(1, Number(formSettings.couponPerMin || 1));
-  const isCouponActive = String(formSettings.couponEnabled) === 'true';
+  const isCouponActive = isTrue(formSettings.couponEnabled);
   const isMultiple = (formSettings.couponMode || 'multiple') === 'multiple';
 
   return (
@@ -221,10 +261,16 @@ export default function SettingsView({
       <div className="card-3d p-3 bg-gradient-to-r from-slate-900 to-slate-800 text-white flex items-center justify-between">
         <div className="flex items-center gap-2 text-xs font-bold">
           <ShieldCheck className="w-4 h-4 text-emerald-400" />
-          <span>Mode Admin Aktif (Real-Time 1 Database Pusat)</span>
+          <span>
+            Mode Admin Aktif
+            {hasUnsavedChanges ? ' • Ada Perubahan Belum Disimpan' : ' (1 Database Pusat)'}
+          </span>
         </div>
         <button
-          onClick={() => setIsAdmin(false)}
+          onClick={() => {
+            setHasUnsavedChanges(false);
+            setIsAdmin(false);
+          }}
           className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 border-b-2 border-rose-800 active:translate-y-0.5"
         >
           <Lock className="w-3.5 h-3.5" /> Kunci Admin
@@ -246,8 +292,8 @@ export default function SettingsView({
             <label className="block font-bold text-slate-600 mb-1">Nama Toko / UMKM</label>
             <input
               type="text"
-              value={formSettings.storeName}
-              onChange={e => setFormSettings({ ...formSettings, storeName: e.target.value })}
+              value={formSettings.storeName || ''}
+              onChange={e => updateField({ storeName: e.target.value })}
               className="input-3d w-full px-3 py-2 font-extrabold text-slate-900"
             />
           </div>
@@ -255,8 +301,8 @@ export default function SettingsView({
             <label className="block font-bold text-slate-600 mb-1">Alamat Singkat</label>
             <input
               type="text"
-              value={formSettings.storeAddress}
-              onChange={e => setFormSettings({ ...formSettings, storeAddress: e.target.value })}
+              value={formSettings.storeAddress || ''}
+              onChange={e => updateField({ storeAddress: e.target.value })}
               className="input-3d w-full px-3 py-2 font-semibold"
             />
           </div>
@@ -265,8 +311,8 @@ export default function SettingsView({
             <input
               type="text"
               placeholder="https://script.google.com/macros/s/xxxx/exec"
-              value={formSettings.gasUrl}
-              onChange={e => setFormSettings({ ...formSettings, gasUrl: e.target.value })}
+              value={formSettings.gasUrl || ''}
+              onChange={e => updateField({ gasUrl: e.target.value })}
               className="input-3d w-full px-3 py-2 text-[11px]"
             />
           </div>
@@ -278,18 +324,18 @@ export default function SettingsView({
               <input
                 type="text"
                 placeholder="https://docs.google.com/spreadsheets/d/..."
-                value={formSettings.spreadsheetUrl}
-                onChange={e => setFormSettings({ ...formSettings, spreadsheetUrl: e.target.value })}
+                value={formSettings.spreadsheetUrl || ''}
+                onChange={e => updateField({ spreadsheetUrl: e.target.value })}
                 className="input-3d flex-1 px-3 py-2"
               />
               <button
                 type="button"
                 onClick={handleSwitchSpreadsheet}
-                disabled={syncing}
+                disabled={connectingSheet}
                 className="btn-3d-emerald px-4 py-2 flex items-center justify-center gap-1.5 shrink-0"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-                Hubungkan Sheet
+                <RefreshCw className={`w-3.5 h-3.5 ${connectingSheet ? 'animate-spin' : ''}`} />
+                {connectingSheet ? 'Menghubungkan...' : 'Hubungkan Sheet'}
               </button>
             </div>
             {formSettings.spreadsheetId && (
@@ -310,17 +356,17 @@ export default function SettingsView({
             </h3>
             <input
               type="checkbox"
-              checked={String(formSettings.discountEnabled) === 'true'}
-              onChange={e => setFormSettings({ ...formSettings, discountEnabled: e.target.checked })}
-              className="w-4 h-4 accent-emerald-600"
+              checked={isTrue(formSettings.discountEnabled)}
+              onChange={e => updateField({ discountEnabled: e.target.checked })}
+              className="w-4 h-4 accent-emerald-600 cursor-pointer"
             />
           </div>
           <div className="space-y-2.5">
             <div>
               <label className="block font-bold text-slate-600 mb-1">Tipe Diskon</label>
               <select
-                value={formSettings.discountType}
-                onChange={e => setFormSettings({ ...formSettings, discountType: e.target.value })}
+                value={formSettings.discountType || 'percent'}
+                onChange={e => updateField({ discountType: e.target.value })}
                 className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
               >
                 <option value="percent">Persentase (%)</option>
@@ -335,13 +381,13 @@ export default function SettingsView({
                 <input
                   type="number"
                   value={formSettings.discountValue}
-                  onChange={e => setFormSettings({ ...formSettings, discountValue: e.target.value })}
+                  onChange={e => updateField({ discountValue: e.target.value })}
                   className="input-3d w-full px-3 py-2 font-bold"
                 />
               ) : (
                 <RupiahInput
                   value={formSettings.discountValue}
-                  onChange={val => setFormSettings({ ...formSettings, discountValue: val })}
+                  onChange={val => updateField({ discountValue: val })}
                 />
               )}
             </div>
@@ -349,7 +395,7 @@ export default function SettingsView({
               <label className="block font-bold text-slate-600 mb-1">Minimal Belanja</label>
               <RupiahInput
                 value={formSettings.discountMinSpend}
-                onChange={val => setFormSettings({ ...formSettings, discountMinSpend: val })}
+                onChange={val => updateField({ discountMinSpend: val })}
               />
             </div>
           </div>
@@ -362,9 +408,9 @@ export default function SettingsView({
             </h3>
             <input
               type="checkbox"
-              checked={String(formSettings.giftEnabled) === 'true'}
-              onChange={e => setFormSettings({ ...formSettings, giftEnabled: e.target.checked })}
-              className="w-4 h-4 accent-emerald-600"
+              checked={isTrue(formSettings.giftEnabled)}
+              onChange={e => updateField({ giftEnabled: e.target.checked })}
+              className="w-4 h-4 accent-emerald-600 cursor-pointer"
             />
           </div>
           <div className="space-y-2.5">
@@ -372,7 +418,7 @@ export default function SettingsView({
               <label className="block font-bold text-slate-600 mb-1">Minimal Belanja</label>
               <RupiahInput
                 value={formSettings.giftMinSpend}
-                onChange={val => setFormSettings({ ...formSettings, giftMinSpend: val })}
+                onChange={val => updateField({ giftMinSpend: val })}
               />
             </div>
             <div>
@@ -380,15 +426,15 @@ export default function SettingsView({
               <input
                 type="text"
                 placeholder="Contoh: Es Teh Manis"
-                value={formSettings.giftName}
-                onChange={e => setFormSettings({ ...formSettings, giftName: e.target.value })}
+                value={formSettings.giftName || ''}
+                onChange={e => updateField({ giftName: e.target.value })}
                 className="input-3d w-full px-3 py-2 font-semibold"
               />
             </div>
           </div>
         </div>
 
-        {/* Kartu Pengaturan Kupon Undian (Minimal Belanja + Kelipatan) */}
+        {/* Kartu Pengaturan Kupon Undian */}
         <div className={`card-3d p-4 space-y-3 text-xs ${isCouponActive ? 'border-amber-400 bg-amber-50/20' : 'border-amber-200'}`}>
           <div className="flex items-center justify-between">
             <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
@@ -405,8 +451,8 @@ export default function SettingsView({
               <input
                 type="checkbox"
                 checked={isCouponActive}
-                onChange={e => setFormSettings({ ...formSettings, couponEnabled: e.target.checked })}
-                className="w-4 h-4 accent-amber-600"
+                onChange={e => updateField({ couponEnabled: e.target.checked })}
+                className="w-4 h-4 accent-amber-600 cursor-pointer"
               />
             </label>
           </div>
@@ -418,12 +464,13 @@ export default function SettingsView({
               </label>
               <RupiahInput
                 value={formSettings.couponMinSpend}
+                placeholder="20.000"
                 onChange={val => {
                   const prevMin = Number(formSettings.couponMinSpend || 0);
                   const prevStep = Number(formSettings.couponStepSpend || 0);
-                  const syncStep = prevStep === 0 || prevStep === prevMin ? val : prevStep;
-                  setFormSettings({
-                    ...formSettings,
+                  const nextNum = Number(val || 0);
+                  const syncStep = prevStep === 0 || prevStep === prevMin ? nextNum : prevStep;
+                  updateField({
                     couponMinSpend: val,
                     couponStepSpend: syncStep
                   });
@@ -438,7 +485,7 @@ export default function SettingsView({
                   type="number"
                   min="1"
                   value={formSettings.couponPerMin || 1}
-                  onChange={e => setFormSettings({ ...formSettings, couponPerMin: Math.max(1, parseInt(e.target.value || '1', 10)) })}
+                  onChange={e => updateField({ couponPerMin: Math.max(1, parseInt(e.target.value || '1', 10)) })}
                   className="input-3d w-full px-2.5 py-2 text-center font-extrabold text-slate-900"
                 />
               </div>
@@ -446,7 +493,7 @@ export default function SettingsView({
                 <label className="block font-bold text-slate-600 mb-1">Aturan Kelipatan</label>
                 <select
                   value={formSettings.couponMode || 'multiple'}
-                  onChange={e => setFormSettings({ ...formSettings, couponMode: e.target.value })}
+                  onChange={e => updateField({ couponMode: e.target.value })}
                   className="input-3d w-full px-2.5 py-2 bg-white font-semibold"
                 >
                   <option value="multiple">Berlaku Kelipatan</option>
@@ -461,8 +508,9 @@ export default function SettingsView({
                   Setiap Kelipatan Belanja (+{simPer} Kupon)
                 </label>
                 <RupiahInput
-                  value={formSettings.couponStepSpend ?? formSettings.couponMinSpend}
-                  onChange={val => setFormSettings({ ...formSettings, couponStepSpend: val })}
+                  value={formSettings.couponStepSpend}
+                  placeholder="20.000"
+                  onChange={val => updateField({ couponStepSpend: val })}
                 />
               </div>
             )}
@@ -472,13 +520,12 @@ export default function SettingsView({
               <input
                 type="text"
                 placeholder="Kupon Undian"
-                value={formSettings.couponName || 'Kupon Undian'}
-                onChange={e => setFormSettings({ ...formSettings, couponName: e.target.value })}
+                value={formSettings.couponName || ''}
+                onChange={e => updateField({ couponName: e.target.value })}
                 className="input-3d w-full px-3 py-2 font-semibold"
               />
             </div>
 
-            {/* Simulasi Otomatis */}
             <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900 space-y-0.5">
               <p className="font-extrabold">Simulasi Hitungan:</p>
               {isMultiple ? (
@@ -499,9 +546,11 @@ export default function SettingsView({
 
       <button
         onClick={handleSaveAllSettings}
+        disabled={savingSettings}
         className="btn-3d-dark w-full sm:w-auto px-6 py-3 text-xs flex items-center justify-center gap-2"
       >
-        <Save className="w-4 h-4" /> Simpan Nama Toko & Pengaturan
+        <Save className="w-4 h-4" />
+        {savingSettings ? 'Menyimpan ke Pusat...' : 'Simpan Nama Toko & Pengaturan'}
       </button>
 
       <div className="card-3d p-4 space-y-3">
@@ -539,7 +588,6 @@ export default function SettingsView({
           <button
             type="button"
             onClick={handleForcePushAll}
-            disabled={syncing}
             className="tile-3d py-2.5 px-3 font-bold text-slate-800 flex items-center justify-center gap-1.5"
           >
             <CloudUpload className="w-4 h-4 text-blue-600" /> Update Semua ke Sheet
